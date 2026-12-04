@@ -23,42 +23,45 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android 35 SDK & Accept Licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+      - name: Install Gradle 8.9
+        run: |
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
+          unzip -qo /tmp/gradle.zip -d "$HOME"
+          echo "$HOME/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Build Debug & Release APKs
         working-directory: android
-        run: gradle assembleDebug assembleRelease --no-daemon
+        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Prepare APK artifacts
         run: |
           mkdir -p release-apks
           cp android/app/build/outputs/apk/debug/app-debug.apk release-apks/FolioFiles-debug.apk
-          cp android/app/build/outputs/apk/release/app-release.apk release-apks/FolioFiles-release.apk || cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-apks/FolioFiles-release.apk
-
-      - name: Determine release tag
-        id: tag
-        run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            echo "name=${{ github.event.inputs.tag_name }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk release-apks/FolioFiles-release.apk
           else
-            echo "name=v1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-apks/FolioFiles-release.apk
           fi
+          ls -lh release-apks/
 
       - name: Upload workflow APK artifacts
         uses: actions/upload-artifact@v4
@@ -67,9 +70,17 @@ jobs:
           path: release-apks/*.apk
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: Folio Files ${{ steps.tag.outputs.name }}
-          generate_release_notes: true
-          files: release-apks/*.apk
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          gh release create "$TAG" release-apks/*.apk \
+            --title "Folio Files $TAG" \
+            --generate-notes \
+            || gh release upload "$TAG" release-apks/*.apk --clobber
