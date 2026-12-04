@@ -65,6 +65,7 @@ export interface AppSettings {
   securePinSalt: string | null;
   biometricEnabled: boolean;
   biometricCredentialId: string | null;
+  githubRepo: string;
 }
 
 export interface StorageBreakdown {

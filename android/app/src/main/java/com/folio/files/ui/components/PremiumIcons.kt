@@ -42,10 +42,10 @@ fun ManilaFolderIcon(
 
             // Back tab body
             val backPath = Path().apply {
-                moveTo(w * 0.12f, h * 0.18f)
-                lineTo(w * 0.39f, h * 0.18f)
-                lineTo(w * 0.48f, h * 0.27f)
-                lineTo(w * 0.88f, h * 0.27f)
+                moveTo(w * 0.12f, h * 0.16f)
+                lineTo(w * 0.39f, h * 0.16f)
+                lineTo(w * 0.48f, h * 0.25f)
+                lineTo(w * 0.88f, h * 0.25f)
                 lineTo(w * 0.88f, h * 0.86f)
                 lineTo(w * 0.12f, h * 0.86f)
                 close()
@@ -84,8 +84,8 @@ fun ManilaFolderIcon(
             // Optional floating badge (matches reference Downloads folder)
             if (badge != FolderBadgeType.NONE) {
                 val bx = w * 0.06f
-                val by = h * 0.40f
-                val bSize = w * 0.42f
+                val by = h * 0.39f
+                val bSize = w * 0.44f
                 drawRoundRect(
                     color = Color.White,
                     topLeft = Offset(bx, by),
@@ -135,19 +135,21 @@ fun ManilaFolderIcon(
                     badgeTint = Color(0xFF2563EB)
                 }
             }
+            val badgeOffsetX = size * 0.06f
+            val badgeOffsetY = size * 0.39f
+            val badgeBoxSize = size * 0.44f
             Box(
                 modifier = Modifier
-                    .size(size)
-                    .align(Alignment.BottomStart),
-                contentAlignment = Alignment.BottomStart
+                    .align(Alignment.TopStart)
+                    .offset(x = badgeOffsetX, y = badgeOffsetY)
+                    .size(badgeBoxSize),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = badgeIcon,
                     contentDescription = null,
                     tint = badgeTint,
-                    modifier = Modifier
-                        .size(size * 0.42f)
-                        .align(Alignment.CenterStart)
+                    modifier = Modifier.size(badgeBoxSize * 0.66f)
                 )
             }
         }
@@ -167,6 +169,14 @@ fun MainStorageDriveIcon(size: Dp = 52.dp) {
             close()
         }
         drawPath(body, color = Color(0xFFD1D5DB))
+        val topHighlight = Path().apply {
+            moveTo(w * 0.22f, h * 0.16f)
+            lineTo(w * 0.78f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.65f)
+            lineTo(w * 0.16f, h * 0.65f)
+            close()
+        }
+        drawPath(topHighlight, color = Color(0xFFE2E8F0))
         drawRoundRect(
             color = Color(0xFF9CA3AF),
             topLeft = Offset(w * 0.14f, h * 0.68f),
@@ -177,6 +187,37 @@ fun MainStorageDriveIcon(size: Dp = 52.dp) {
             color = Color(0xFF4ADE80),
             radius = w * 0.038f,
             center = Offset(w * 0.24f, h * 0.76f)
+        )
+    }
+}
+
+@Composable
+fun SdCardDriveIcon(size: Dp = 52.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val card = Path().apply {
+            moveTo(w * 0.30f, h * 0.14f)
+            lineTo(w * 0.76f, h * 0.14f)
+            lineTo(w * 0.76f, h * 0.86f)
+            lineTo(w * 0.22f, h * 0.86f)
+            lineTo(w * 0.22f, h * 0.32f)
+            close()
+        }
+        drawPath(card, color = Color(0xFF0F766E))
+        for (i in 0..3) {
+            drawRoundRect(
+                color = Color(0xFFFBBF24),
+                topLeft = Offset(w * (0.34f + i * 0.095f), h * 0.22f),
+                size = Size(w * 0.06f, h * 0.14f),
+                cornerRadius = CornerRadius(w * 0.015f, w * 0.015f)
+            )
+        }
+        drawRoundRect(
+            color = Color(0x5914B8A6),
+            topLeft = Offset(w * 0.30f, h * 0.54f),
+            size = Size(w * 0.38f, h * 0.20f),
+            cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
         )
     }
 }
@@ -227,8 +268,9 @@ fun SquircleIconTile(
     Surface(
         modifier = Modifier.size(size),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.5.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -262,7 +304,7 @@ fun PremiumFileIcon(item: DeviceFileItem, size: Dp = 44.dp) {
     val (icon, tint) = when {
         item.mimeType.startsWith("image/") -> Icons.Outlined.Image to Color(0xFF7E22CE)
         item.mimeType.startsWith("audio/") -> Icons.Outlined.MusicNote to Color(0xFF0D9488)
-        item.mimeType.startsWith("video/") -> Icons.Outlined.Movie to Color(0xFFDC2626)
+        item.mimeType.startsWith("video/") -> Icons.Outlined.Theaters to Color(0xFFDC2626)
         ext == "apk" -> Icons.Outlined.Android to Color(0xFF84CC16)
         ext in setOf("zip", "rar", "7z", "tar", "gz") -> Icons.Outlined.FolderZip to Color(0xFFD97706)
         ext == "pdf" -> Icons.Outlined.PictureAsPdf to Color(0xFFDC2626)

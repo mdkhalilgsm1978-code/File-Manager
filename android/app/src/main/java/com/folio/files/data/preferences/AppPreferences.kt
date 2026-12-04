@@ -2,6 +2,7 @@ package com.folio.files.data.preferences
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.folio.files.BuildConfig
 
 enum class ThemeMode { LIGHT, DARK, SYSTEM }
 enum class ViewMode { LIST, GRID }
@@ -16,7 +17,8 @@ data class AppPreferencesState(
     val showHidden: Boolean = false,
     val biometricEnabled: Boolean = false,
     val securePinHash: String? = null,
-    val securePinSalt: String? = null
+    val securePinSalt: String? = null,
+    val githubRepo: String = BuildConfig.GITHUB_REPO
 )
 
 class AppPreferences(context: Context) {
@@ -38,7 +40,10 @@ class AppPreferences(context: Context) {
         showHidden = prefs.getBoolean("show_hidden", false),
         biometricEnabled = prefs.getBoolean("biometric_enabled", false),
         securePinHash = prefs.getString("secure_pin_hash", null),
-        securePinSalt = prefs.getString("secure_pin_salt", null)
+        securePinSalt = prefs.getString("secure_pin_salt", null),
+        githubRepo = prefs.getString("github_repo", BuildConfig.GITHUB_REPO)
+            ?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.GITHUB_REPO
     )
 
     fun save(state: AppPreferencesState) {
@@ -52,6 +57,7 @@ class AppPreferences(context: Context) {
             .putBoolean("biometric_enabled", state.biometricEnabled)
             .putString("secure_pin_hash", state.securePinHash)
             .putString("secure_pin_salt", state.securePinSalt)
+            .putString("github_repo", state.githubRepo)
             .apply()
     }
 }

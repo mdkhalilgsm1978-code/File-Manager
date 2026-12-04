@@ -1,16 +1,22 @@
 package com.folio.files.ui
 
 import android.app.Application
+import android.content.Context
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.folio.files.BuildConfig
 import com.folio.files.data.archive.ApkMetadata
 import com.folio.files.data.archive.ZipAndApkEngine
 import com.folio.files.data.db.*
 import com.folio.files.data.preferences.*
 import com.folio.files.data.repository.*
 import com.folio.files.security.BiometricVaultGate
+import com.folio.files.update.AppReleaseInfo
+import com.folio.files.update.GitHubAppUpdater
+import com.folio.files.update.UpdateDownloadState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -56,7 +62,11 @@ data class FileManagerUiState(
     val progress: OperationProgress? = null,
     val vaultUnlocked: Boolean = false,
     val activeViewer: ActiveViewer? = null,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val availableUpdate: AppReleaseInfo? = null,
+    val checkingUpdates: Boolean = false,
+    val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    val pendingInstallAfterPermission: Boolean = false
 )
 
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
@@ -86,8 +96,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val secureEntries: StateFlow<List<SecureVaultEntity>> = dao.observeSecureVault()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    private var updateDownloadJob: Job? = null
+
     init {
         refreshAll()
+        checkForAppUpdates(silent = true)
     }
 
     fun clearMessage() {
@@ -543,6 +556,84 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val freed = repo.clearAppCache()
             refreshBreakdown()
             showMessage("Cleared ${formatBytes(freed)} of cache.")
+        }
+    }
+
+    fun checkForAppUpdates(silent: Boolean = false) {
+        if (_uiState.value.checkingUpdates) return
+        val repoSlug = _uiState.value.preferences.githubRepo
+        viewModelScope.launch {
+            _uiState.update { it.copy(checkingUpdates = true) }
+            val result = GitHubAppUpdater.checkLatestRelease(repoSlug)
+            _uiState.update { it.copy(checkingUpdates = false) }
+
+            result.onSuccess { release ->
+                if (release != null) {
+                    _uiState.update {
+                        it.copy(
+                            availableUpdate = release,
+                            updateDownloadState = UpdateDownloadState.Idle
+                        )
+                    }
+                } else if (!silent) {
+                    showMessage("You're on the latest version (v${BuildConfig.VERSION_NAME}).")
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    showMessage(err.message ?: "Unable to check for updates.")
+                }
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _uiState.update {
+            it.copy(
+                availableUpdate = null,
+                updateDownloadState = UpdateDownloadState.Idle,
+                pendingInstallAfterPermission = false
+            )
+        }
+    }
+
+    fun setPendingInstallAfterPermission(pending: Boolean) {
+        _uiState.update { it.copy(pendingInstallAfterPermission = pending) }
+    }
+
+    fun startInAppUpdate(context: Context) {
+        val release = _uiState.value.availableUpdate ?: return
+        val currentDl = _uiState.value.updateDownloadState
+
+        if (currentDl is UpdateDownloadState.ReadyToInstall && currentDl.apkFile.exists()) {
+            if (!GitHubAppUpdater.canInstallPackages(context)) {
+                setPendingInstallAfterPermission(true)
+                context.startActivity(GitHubAppUpdater.buildInstallPermissionIntent(context))
+                showMessage("Allow 'Install unknown apps' to finish updating.")
+                return
+            }
+            setPendingInstallAfterPermission(false)
+            GitHubAppUpdater.launchInAppInstaller(context, currentDl.apkFile)
+            return
+        }
+
+        if (!GitHubAppUpdater.canInstallPackages(context)) {
+            setPendingInstallAfterPermission(true)
+            context.startActivity(GitHubAppUpdater.buildInstallPermissionIntent(context))
+            showMessage("Allow 'Install unknown apps' to update inside Folio Files.")
+            return
+        }
+
+        setPendingInstallAfterPermission(false)
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            GitHubAppUpdater.downloadApk(context.applicationContext, release).collect { dlState ->
+                _uiState.update { it.copy(updateDownloadState = dlState) }
+                if (dlState is UpdateDownloadState.ReadyToInstall) {
+                    GitHubAppUpdater.launchInAppInstaller(context, dlState.apkFile)
+                }
+            }
         }
     }
 }

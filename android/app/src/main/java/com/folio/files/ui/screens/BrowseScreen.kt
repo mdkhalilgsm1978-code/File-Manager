@@ -1,13 +1,16 @@
 package com.folio.files.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -16,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -24,8 +28,6 @@ import coil.compose.AsyncImage
 import com.folio.files.data.preferences.SortField
 import com.folio.files.data.preferences.ViewMode
 import com.folio.files.data.repository.DeviceFileItem
-import com.folio.files.data.repository.SmartCategory
-import com.folio.files.data.repository.StorageVolumeInfo
 import com.folio.files.ui.FileManagerUiState
 import com.folio.files.ui.components.PremiumFileIcon
 import com.folio.files.ui.formatBytes
@@ -64,81 +66,195 @@ fun BrowseScreen(
     var renameTarget by remember { mutableStateOf<DeviceFileItem?>(null) }
     var zipTargets by remember { mutableStateOf<List<String>?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = onSearchChange,
-            placeholder = { Text("Search current storage...") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+    val activeVol = state.volumes.getOrNull(state.currentVolumeIndex)
+    val rootPath = activeVol?.rootPath ?: "/storage/emulated/0"
+    val relativeSegments = remember(state.currentPath, rootPath) {
+        val trimmed = state.currentPath.removePrefix(rootPath).trimStart('/')
+        if (trimmed.isEmpty()) emptyList() else trimmed.split('/').filter { it.isNotEmpty() }
+    }
 
-        // Volume Switcher or Category Pill
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Clean Surface Search Bar
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Search files by name or extension...") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                        }
+                    }
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Mode Header: Category Banner OR Volume Switcher + New Folder / New Note Buttons
         if (state.activeCategory != null) {
-            Row(
+            Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Text(
-                    text = state.activeCategory.name.lowercase().replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                TextButton(onClick = onClearCategory) { Text("Browse Folders") }
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            "Smart Category",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = state.activeCategory.name.lowercase().replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    FilledTonalButton(onClick = onClearCategory) { Text("Browse Storage") }
+                }
             }
-        } else if (state.volumes.size > 1) {
+        } else {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 state.volumes.forEachIndexed { idx, vol ->
                     FilterChip(
                         selected = state.currentVolumeIndex == idx,
                         onClick = { onSelectVolume(idx) },
-                        label = { Text(vol.label) }
+                        label = { Text(vol.label) },
+                        leadingIcon = {
+                            Icon(
+                                if (vol.isRemovable) Icons.Outlined.SdCard else Icons.Outlined.Storage,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     )
+                }
+                OutlinedButton(
+                    onClick = { showNewFolderDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Folder", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { showNewNoteDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Note", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
 
-        // Action & Toolbar row
+        // Row 1 of Toolbar: Clean Scrollable Breadcrumb Trail (never squished!)
+        if (state.activeCategory == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TextButton(
+                    onClick = { onSelectVolume(state.currentVolumeIndex) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        activeVol?.label ?: "Internal Storage",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (relativeSegments.isEmpty()) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+                relativeSegments.forEachIndexed { idx, segment ->
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    val targetPath = "$rootPath/" + relativeSegments.take(idx + 1).joinToString("/")
+                    val isLast = idx == relativeSegments.lastIndex
+                    TextButton(
+                        onClick = {
+                            onOpenItem(
+                                DeviceFileItem(
+                                    path = targetPath,
+                                    name = segment,
+                                    isDirectory = true,
+                                    sizeBytes = 0L,
+                                    modifiedAt = 0L,
+                                    mimeType = "inode/directory",
+                                    isHidden = segment.startsWith(".")
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            segment,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        // Row 2 of Toolbar: Item count + clean grouped View/Sort/Hidden/Refresh controls
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onNavigateUp) {
-                Icon(Icons.Outlined.ArrowUpward, contentDescription = "Up")
-            }
             Text(
-                text = if (state.activeCategory == null) state.currentPath else "${state.entries.size} items",
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = "${state.entries.size} ${if (state.entries.size == 1) "item" else "items"}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
+            if (relativeSegments.isNotEmpty() || state.activeCategory != null) {
+                IconButton(onClick = onNavigateUp) {
+                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Up")
+                }
+            }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
-            }
-            IconButton(onClick = { showNewFolderDialog = true }) {
-                Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New Folder")
-            }
-            IconButton(onClick = { showNewNoteDialog = true }) {
-                Icon(Icons.Outlined.NoteAdd, contentDescription = "New Note")
             }
             IconButton(onClick = onToggleHidden) {
                 Icon(
                     if (state.preferences.showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                    contentDescription = "Toggle Hidden"
+                    contentDescription = "Toggle Hidden",
+                    tint = if (state.preferences.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Box {
@@ -169,8 +285,10 @@ fun BrowseScreen(
         if (state.selectedPaths.isNotEmpty()) {
             val paths = state.selectedPaths.toList()
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth()
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -179,9 +297,13 @@ fun BrowseScreen(
                     Text(
                         "${paths.size} selected",
                         style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onSelectAllOrClear) { Text("All") }
+                    TextButton(
+                        onClick = onSelectAllOrClear,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary)
+                    ) { Text("All") }
                     IconButton(onClick = { onCopyPaths(paths) }) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy")
                     }
@@ -206,13 +328,36 @@ fun BrowseScreen(
                 CircularProgressIndicator()
             }
         } else if (state.entries.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No files found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text("No files found", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Files in this location will appear here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         } else if (state.preferences.viewMode == ViewMode.GRID) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(state.preferences.gridColumns),
-                contentPadding = PaddingValues(12.dp),
+                contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
@@ -231,7 +376,11 @@ fun BrowseScreen(
                 }
             }
         } else {
-            LazyColumn(modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(state.entries, key = { it.path }) { item ->
                     ListFileRow(
                         item = item,
@@ -315,18 +464,18 @@ private fun GridFileCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    Card(
+    Surface(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerLow
-        ),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -377,50 +526,57 @@ private fun ListFileRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
-    ListItem(
-        colors = ListItemDefaults.colors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface
-        ),
-        leadingContent = {
-            if (item.mimeType.startsWith("image/")) {
-                AsyncImage(
-                    model = File(item.path),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp))
-                )
-            } else {
-                PremiumFileIcon(item = item, size = 44.dp)
-            }
-        },
-        headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
-            val sizeText = if (item.isDirectory) "Folder" else formatBytes(item.sizeBytes)
-            Text("$sizeText · ${formatTimestamp(item.modifiedAt)}", maxLines = 1)
-        },
-        trailingContent = {
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "More")
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        else MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = {
+                if (item.mimeType.startsWith("image/")) {
+                    AsyncImage(
+                        model = File(item.path),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                    )
+                } else {
+                    PremiumFileIcon(item = item, size = 44.dp)
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
-                    DropdownMenuItem(text = { Text("Copy to...") }, onClick = { menuOpen = false; onCopy() })
-                    DropdownMenuItem(text = { Text("Move to...") }, onClick = { menuOpen = false; onMove() })
-                    DropdownMenuItem(text = { Text("Favorite") }, onClick = { menuOpen = false; onFavorite() })
-                    DropdownMenuItem(text = { Text("Compress to ZIP") }, onClick = { menuOpen = false; onCompress() })
-                    if (!item.isDirectory) {
-                        DropdownMenuItem(text = { Text("Move to Secure Folder") }, onClick = { menuOpen = false; onSecure() })
-                        DropdownMenuItem(text = { Text("Share") }, onClick = { menuOpen = false; onShare() })
+            },
+            headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium) },
+            supportingContent = {
+                val sizeText = if (item.isDirectory) "Folder" else formatBytes(item.sizeBytes)
+                Text("$sizeText · ${formatTimestamp(item.modifiedAt)}", maxLines = 1)
+            },
+            trailingContent = {
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "More")
                     }
-                    DropdownMenuItem(text = { Text("Properties") }, onClick = { menuOpen = false; onProperties() })
-                    DropdownMenuItem(text = { Text("Delete") }, onClick = { menuOpen = false; onDelete() })
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
+                        DropdownMenuItem(text = { Text("Copy to...") }, onClick = { menuOpen = false; onCopy() })
+                        DropdownMenuItem(text = { Text("Move to...") }, onClick = { menuOpen = false; onMove() })
+                        DropdownMenuItem(text = { Text("Favorite") }, onClick = { menuOpen = false; onFavorite() })
+                        DropdownMenuItem(text = { Text("Compress to ZIP") }, onClick = { menuOpen = false; onCompress() })
+                        if (!item.isDirectory) {
+                            DropdownMenuItem(text = { Text("Move to Secure Folder") }, onClick = { menuOpen = false; onSecure() })
+                            DropdownMenuItem(text = { Text("Share") }, onClick = { menuOpen = false; onShare() })
+                        }
+                        DropdownMenuItem(text = { Text("Properties") }, onClick = { menuOpen = false; onProperties() })
+                        DropdownMenuItem(text = { Text("Delete") }, onClick = { menuOpen = false; onDelete() })
+                    }
                 }
             }
-        },
-        modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
-    )
+        )
+    }
 }
 
 @Composable

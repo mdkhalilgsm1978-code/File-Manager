@@ -38,6 +38,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   securePinSalt: null,
   biometricEnabled: false,
   biometricCredentialId: null,
+  githubRepo: 'mdkhalilgsm1978-code/FolioFiles',
 };
 
 function openDb(): Promise<IDBDatabase> {

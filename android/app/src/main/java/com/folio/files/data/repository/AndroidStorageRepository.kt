@@ -42,10 +42,16 @@ data class DeviceFileItem(
     val contentUri: Uri? = null
 )
 
+data class CategoryStat(
+    val count: Int = 0,
+    val bytes: Long = 0L
+)
+
 data class CategoryBreakdown(
     val label: String,
     val bytes: Long,
-    val count: Int
+    val count: Int,
+    val colorHex: Long
 )
 
 data class StorageBreakdownSummary(
@@ -53,7 +59,8 @@ data class StorageBreakdownSummary(
     val usedVolumeBytes: Long,
     val categories: List<CategoryBreakdown>,
     val largestFiles: List<DeviceFileItem>,
-    val cacheBytes: Long
+    val cacheBytes: Long,
+    val tileStats: Map<SmartCategory, CategoryStat> = emptyMap()
 )
 
 sealed interface OperationProgress {
@@ -458,34 +465,53 @@ class AndroidStorageRepository(
         val root = Environment.getExternalStorageDirectory()
         val stat = StatFs(root.absolutePath)
         val allFiles = walkVisibleFiles(showHidden = false)
+        val dlPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+        val recentCutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        val largeThreshold = 25L * 1024 * 1024
 
         val images = allFiles.filter { it.mimeType.startsWith("image/") }
         val videos = allFiles.filter { it.mimeType.startsWith("video/") }
         val audio = allFiles.filter { it.mimeType.startsWith("audio/") }
         val docs = allFiles.filter {
-            File(it.path).extension.lowercase() in setOf("pdf", "doc", "docx", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv")
+            File(it.path).extension.lowercase() in setOf("pdf", "doc", "docx", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv", "json")
         }
         val apks = allFiles.filter { File(it.path).extension.equals("apk", ignoreCase = true) }
         val archives = allFiles.filter {
             File(it.path).extension.lowercase() in setOf("zip", "rar", "7z", "tar", "gz")
         }
+        val downloads = allFiles.filter { it.path.startsWith(dlPath) }
+        val recent = allFiles.filter { it.modifiedAt >= recentCutoff }
+        val large = allFiles.filter { it.sizeBytes >= largeThreshold }
 
         val cacheBytes = (context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
             (context.externalCacheDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L)
+
+        val tileStats = mapOf(
+            SmartCategory.IMAGES to CategoryStat(images.size, images.sumOf { it.sizeBytes }),
+            SmartCategory.VIDEOS to CategoryStat(videos.size, videos.sumOf { it.sizeBytes }),
+            SmartCategory.AUDIO to CategoryStat(audio.size, audio.sumOf { it.sizeBytes }),
+            SmartCategory.DOCUMENTS to CategoryStat(docs.size, docs.sumOf { it.sizeBytes }),
+            SmartCategory.APK to CategoryStat(apks.size, apks.sumOf { it.sizeBytes }),
+            SmartCategory.ARCHIVES to CategoryStat(archives.size, archives.sumOf { it.sizeBytes }),
+            SmartCategory.DOWNLOADS to CategoryStat(downloads.size, downloads.sumOf { it.sizeBytes }),
+            SmartCategory.RECENT to CategoryStat(recent.size, recent.sumOf { it.sizeBytes }),
+            SmartCategory.LARGE to CategoryStat(large.size, large.sumOf { it.sizeBytes })
+        )
 
         StorageBreakdownSummary(
             totalVolumeBytes = stat.totalBytes,
             usedVolumeBytes = stat.totalBytes - stat.availableBytes,
             categories = listOf(
-                CategoryBreakdown("Images", images.sumOf { it.sizeBytes }, images.size),
-                CategoryBreakdown("Videos", videos.sumOf { it.sizeBytes }, videos.size),
-                CategoryBreakdown("Audio", audio.sumOf { it.sizeBytes }, audio.size),
-                CategoryBreakdown("Documents", docs.sumOf { it.sizeBytes }, docs.size),
-                CategoryBreakdown("APK Packages", apks.sumOf { it.sizeBytes }, apks.size),
-                CategoryBreakdown("Archives", archives.sumOf { it.sizeBytes }, archives.size)
+                CategoryBreakdown("Images", images.sumOf { it.sizeBytes }, images.size, 0xFF2563EB),
+                CategoryBreakdown("Videos", videos.sumOf { it.sizeBytes }, videos.size, 0xFF6366F1),
+                CategoryBreakdown("Audio", audio.sumOf { it.sizeBytes }, audio.size, 0xFF0D9488),
+                CategoryBreakdown("Documents", docs.sumOf { it.sizeBytes }, docs.size, 0xFFF59E0B),
+                CategoryBreakdown("APK Packages", apks.sumOf { it.sizeBytes }, apks.size, 0xFF14B8A6),
+                CategoryBreakdown("Archives", archives.sumOf { it.sizeBytes }, archives.size, 0xFF0891B2)
             ),
             largestFiles = allFiles.sortedByDescending { it.sizeBytes }.take(10),
-            cacheBytes = cacheBytes
+            cacheBytes = cacheBytes,
+            tileStats = tileStats
         )
     }
 

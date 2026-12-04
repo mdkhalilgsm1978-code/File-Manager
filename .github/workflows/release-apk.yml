@@ -48,9 +48,41 @@ jobs:
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Determine Release Tag & Version
+        run: |
+          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Configure Optional Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_VAL: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > /tmp/release.keystore
+            echo "ANDROID_KEYSTORE_PATH=/tmp/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_VAL" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Debug & Release APKs
         working-directory: android
-        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
+        run: |
+          gradle assembleDebug assembleRelease \
+            -PAPP_VERSION_CODE="${{ github.run_number }}" \
+            -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
+            -PGITHUB_REPO="${{ github.repository }}" \
+            --no-daemon --stacktrace
 
       - name: Prepare APK artifacts
         run: |
@@ -73,14 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            TAG="${{ github.event.inputs.tag_name }}"
-          elif [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.ref_name }}"
-          else
-            TAG="v1.0.${{ github.run_number }}"
-          fi
-          gh release create "$TAG" release-apks/*.apk \
-            --title "Folio Files $TAG" \
+          gh release create "$RELEASE_TAG" release-apks/*.apk \
+            --title "Folio Files $RELEASE_TAG" \
             --generate-notes \
-            || gh release upload "$TAG" release-apks/*.apk --clobber
+            || gh release upload "$RELEASE_TAG" release-apks/*.apk --clobber

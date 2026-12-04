@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import {
+  Download,
   Fingerprint,
   HardDrive,
   Info,
   Monitor,
   Moon,
+  RefreshCw,
   Shield,
   Sparkles,
   Sun,
@@ -36,6 +38,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onNotify,
 }) => {
   const [clearing, setClearing] = useState(false);
+  const [repoInput, setRepoInput] = useState(settings.githubRepo);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [latestRelease, setLatestRelease] = useState<{
+    tagName: string;
+    notes: string;
+    apkName: string | null;
+    apkUrl: string | null;
+    apkSize: number;
+  } | null>(null);
+
+  const CURRENT_VERSION = '1.0.0';
+
+  const isNewerTag = (remoteTag: string, current: string) => {
+    const parse = (v: string) =>
+      v
+        .replace(/^v/i, '')
+        .split('.')
+        .map((n) => parseInt(n.replace(/\D.*$/, ''), 10) || 0);
+    const r = parse(remoteTag);
+    const c = parse(current);
+    const len = Math.max(r.length, c.length);
+    for (let i = 0; i < len; i++) {
+      const rv = r[i] ?? 0;
+      const cv = c[i] ?? 0;
+      if (rv > cv) return true;
+      if (rv < cv) return false;
+    }
+    return false;
+  };
+
+  const handleCheckUpdates = async () => {
+    const cleanRepo = repoInput.trim().replace(/^https:\/\/github\.com\//, '').replace(/^\/+|\/+$/g, '');
+    if (!cleanRepo.includes('/')) {
+      onNotify('Enter repository in owner/repo format.');
+      return;
+    }
+    if (cleanRepo !== settings.githubRepo) {
+      await onUpdateSettings({ githubRepo: cleanRepo });
+    }
+    setCheckingUpdate(true);
+    try {
+      const res = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (res.status === 404) {
+        setLatestRelease(null);
+        onNotify('No published releases found on this repository yet.');
+        return;
+      }
+      if (!res.ok) {
+        onNotify(`GitHub check failed (HTTP ${res.status}).`);
+        return;
+      }
+      const data = await res.json();
+      const tagName = String(data.tag_name || '');
+      if (!tagName || !isNewerTag(tagName, CURRENT_VERSION)) {
+        setLatestRelease(null);
+        onNotify(`You are on the latest version (v${CURRENT_VERSION}).`);
+        return;
+      }
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const apkAsset =
+        assets.find((a: { name?: string }) => typeof a.name === 'string' && a.name.toLowerCase().includes('release') && a.name.toLowerCase().endsWith('.apk')) ||
+        assets.find((a: { name?: string }) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')) ||
+        null;
+
+      setLatestRelease({
+        tagName,
+        notes: String(data.body || 'New release available.'),
+        apkName: apkAsset?.name ?? null,
+        apkUrl: apkAsset?.browser_download_url ?? null,
+        apkSize: Number(apkAsset?.size || 0),
+      });
+      onNotify(`Update available: ${tagName}`);
+    } catch {
+      onNotify('Offline or unable to reach GitHub Releases.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const handleClearCache = async () => {
     setClearing(true);
@@ -332,6 +414,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
+      {/* App Updates */}
+      <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              App Updates
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Checks GitHub Releases for newer APK versions (v{CURRENT_VERSION} installed)
+            </p>
+          </div>
+          <button
+            onClick={handleCheckUpdates}
+            disabled={checkingUpdate}
+            className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={repoInput}
+            onChange={(e) => setRepoInput(e.target.value)}
+            placeholder="owner/repo"
+            aria-label="GitHub repository"
+            className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-xs font-mono-tabular text-slate-800 dark:text-slate-200"
+          />
+          {repoInput.trim() !== settings.githubRepo && repoInput.trim().includes('/') && (
+            <button
+              onClick={() => onUpdateSettings({ githubRepo: repoInput.trim() })}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium"
+            >
+              Save Repo
+            </button>
+          )}
+        </div>
+
+        {latestRelease && (
+          <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-blue-900 dark:text-blue-200">
+                New release available: {latestRelease.tagName}
+                {latestRelease.apkSize > 0 ? ` · ${formatBytes(latestRelease.apkSize)}` : ''}
+              </p>
+              {latestRelease.apkUrl && (
+                <a
+                  href={latestRelease.apkUrl}
+                  download={latestRelease.apkName || 'FolioFiles-update.apk'}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Get APK</span>
+                </a>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-4">
+              {latestRelease.notes}
+            </p>
+          </div>
+        )}
+      </section>
+
       {/* About */}
       <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 flex items-start gap-3.5">
         <div className="w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-600 dark:text-slate-300">
@@ -339,7 +486,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
         <div className="space-y-1">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Folio Files · Version 1.0.0
+            Folio Files · Version {CURRENT_VERSION}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Offline-first Material 3 file manager supporting smart categories, built-in media and document viewers, ZIP archive creation and extraction, APK manifest inspection, Storage Analyzer, Recycle Bin, and isolated PIN-protected Secure Folder.

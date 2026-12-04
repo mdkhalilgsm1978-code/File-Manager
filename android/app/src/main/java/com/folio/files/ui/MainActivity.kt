@@ -3,11 +3,13 @@ package com.folio.files.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,24 +18,80 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
+import com.folio.files.BuildConfig
 import com.folio.files.data.preferences.ThemeMode
 import com.folio.files.data.preferences.ViewMode
 import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.data.repository.OperationProgress
 import com.folio.files.security.BiometricVaultGate
 import com.folio.files.ui.screens.*
+import com.folio.files.update.GitHubAppUpdater
+import com.folio.files.update.UpdateDownloadState
 import java.io.File
+
+private val FolioLightColors = lightColorScheme(
+    primary = Color(0xFF2563EB),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = Color(0xFF475569),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE2E8F0),
+    onSecondaryContainer = Color(0xFF0F172A),
+    background = Color(0xFFF8FAFC),
+    onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFF8FAFC),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF64748B),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFF8FAFC),
+    surfaceContainerHigh = Color(0xFFF1F5F9),
+    outline = Color(0xFFCBD5E1),
+    outlineVariant = Color(0xFFE2E8F0)
+)
+
+private val FolioDarkColors = darkColorScheme(
+    primary = Color(0xFF3B82F6),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF1E3A8A),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    background = Color(0xFF0D1117),
+    onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF0D1117),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF161B22),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    surfaceContainerLowest = Color(0xFF161B22),
+    surfaceContainerLow = Color(0xFF161B22),
+    surfaceContainer = Color(0xFF161B22),
+    surfaceContainerHigh = Color(0xFF1E2530),
+    outline = Color(0xFF334155),
+    outlineVariant = Color(0xFF263041)
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -53,6 +111,12 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         hasPermissionState = hasStorageAccess()
         viewModel.refreshAll()
+        if (viewModel.uiState.value.pendingInstallAfterPermission &&
+            GitHubAppUpdater.canInstallPackages(this)
+        ) {
+            viewModel.setPendingInstallAfterPermission(false)
+            viewModel.startInAppUpdate(this)
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -74,10 +138,25 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
 
-            val colorScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (darkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-            } else {
-                if (darkTheme) darkColorScheme() else lightColorScheme()
+            val colorScheme = if (darkTheme) FolioDarkColors else FolioLightColors
+            val view = LocalView.current
+            SideEffect {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
 
             val legacyPermLauncher = rememberLauncherForActivityResult(
@@ -119,12 +198,27 @@ class MainActivity : FragmentActivity() {
 
             MaterialTheme(colorScheme = colorScheme) {
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
-                        TopAppBar(title = { Text("Folio Files") })
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    "Folio Files",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                titleContentColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        )
                     },
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        NavigationBar {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            tonalElevation = 0.dp
+                        ) {
                             BottomNavTab.entries.forEach { tab ->
                                 val icon = when (tab) {
                                     BottomNavTab.HOME -> Icons.Outlined.Home
@@ -136,7 +230,12 @@ class MainActivity : FragmentActivity() {
                                     selected = state.activeTab == tab,
                                     onClick = { viewModel.selectTab(tab) },
                                     icon = { Icon(icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) }
+                                    label = { Text(tab.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                    )
                                 )
                             }
                         }
@@ -146,6 +245,8 @@ class MainActivity : FragmentActivity() {
                         when (state.activeTab) {
                             BottomNavTab.HOME -> HomeScreen(
                                 volumes = state.volumes,
+                                breakdown = state.breakdown,
+                                favorites = favorites,
                                 recents = recents,
                                 hasStoragePermission = hasPermissionState,
                                 onRequestPermission = requestPermissionsAction,
@@ -239,7 +340,8 @@ class MainActivity : FragmentActivity() {
                             BottomNavTab.SETTINGS -> SettingsScreen(
                                 state = state,
                                 onUpdatePreferences = viewModel::updatePreferences,
-                                onClearCache = viewModel::clearCache
+                                onClearCache = viewModel::clearCache,
+                                onCheckUpdates = { viewModel.checkForAppUpdates(silent = false) }
                             )
                         }
                     }
@@ -304,6 +406,105 @@ class MainActivity : FragmentActivity() {
                         },
                         onShare = { item ->
                             viewModel.repo.shareFile(File(item.path), item.mimeType)
+                        }
+                    )
+                }
+
+                // In-App GitHub Release Auto-Updater Dialog
+                state.availableUpdate?.let { update ->
+                    val dlState = state.updateDownloadState
+                    AlertDialog(
+                        onDismissRequest = {
+                            if (dlState !is UpdateDownloadState.Downloading) {
+                                viewModel.dismissUpdatePrompt()
+                            }
+                        },
+                        icon = { Icon(Icons.Outlined.SystemUpdate, contentDescription = null) },
+                        title = {
+                            Text(
+                                text = "Update Available · v${update.versionName}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Installed: v${BuildConfig.VERSION_NAME}  •  Size: ${formatBytes(update.apkSizeBytes)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(max = 160.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    Text(
+                                        text = update.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                when (dlState) {
+                                    is UpdateDownloadState.Downloading -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            LinearProgressIndicator(
+                                                progress = { (dlState.percent / 100f).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Text(
+                                                text = "Downloading inside app: ${dlState.percent}% (${formatBytes(dlState.downloadedBytes)} / ${formatBytes(dlState.totalBytes)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    is UpdateDownloadState.ReadyToInstall -> {
+                                        Text(
+                                            text = "Update package ready. Tap Install Update to apply.",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    is UpdateDownloadState.Error -> {
+                                        Text(
+                                            text = dlState.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    UpdateDownloadState.Idle -> Unit
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            when (dlState) {
+                                is UpdateDownloadState.Downloading -> {
+                                    TextButton(onClick = {}, enabled = false) {
+                                        Text("Downloading...")
+                                    }
+                                }
+                                is UpdateDownloadState.ReadyToInstall -> {
+                                    Button(onClick = { viewModel.startInAppUpdate(this@MainActivity) }) {
+                                        Text("Install Update")
+                                    }
+                                }
+                                is UpdateDownloadState.Error -> {
+                                    Button(onClick = { viewModel.startInAppUpdate(this@MainActivity) }) {
+                                        Text("Retry")
+                                    }
+                                }
+                                UpdateDownloadState.Idle -> {
+                                    Button(onClick = { viewModel.startInAppUpdate(this@MainActivity) }) {
+                                        Text("Update Now")
+                                    }
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            if (dlState !is UpdateDownloadState.Downloading) {
+                                TextButton(onClick = viewModel::dismissUpdatePrompt) {
+                                    Text("Later")
+                                }
+                            }
                         }
                     )
                 }
