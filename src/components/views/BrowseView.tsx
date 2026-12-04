@@ -35,6 +35,7 @@ import { FileListView } from '../FileListView';
 interface BrowseViewProps {
   mode: 'directory' | 'category' | 'search';
   activeCategory: SmartCategoryId | null;
+  activeCategoryFolder: string | null;
   volume: StorageVolume;
   breadcrumbs: { id: string | null; name: string }[];
   entries: FileEntry[];
@@ -43,7 +44,7 @@ interface BrowseViewProps {
   settings: AppSettings;
   selectedIds: Set<string>;
   onSearchChange: (q: string) => void;
-  onClearCategory: () => void;
+  onSelectCategoryFolder: (folderPath: string | null) => void;
   onSwitchVolume: (v: StorageVolume) => void;
   onNavigateBreadcrumb: (idx: number) => void;
   onOpenEntry: (entry: FileEntry) => void;
@@ -91,6 +92,7 @@ const CATEGORY_TITLES: Record<SmartCategoryId, string> = {
 export const BrowseView: React.FC<BrowseViewProps> = ({
   mode,
   activeCategory,
+  activeCategoryFolder,
   volume,
   breadcrumbs,
   entries,
@@ -99,7 +101,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
   settings,
   selectedIds,
   onSearchChange,
-  onClearCategory,
+  onSelectCategoryFolder,
   onSwitchVolume,
   onNavigateBreadcrumb,
   onOpenEntry,
@@ -158,21 +160,27 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
         )}
       </div>
 
-      {/* Mode Header: Volume Switcher / Category Banner */}
+      {/* Mode Header: Volume Switcher / Category Folder Breadcrumb */}
       {mode === 'category' && activeCategory ? (
-        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800">
-          <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Smart Category</p>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              {CATEGORY_TITLES[activeCategory]}
-            </h2>
-          </div>
+        <div className="flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 overflow-x-auto">
           <button
-            onClick={onClearCategory}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
+            onClick={() => onSelectCategoryFolder(null)}
+            className={`text-sm whitespace-nowrap transition-colors ${
+              !activeCategoryFolder
+                ? 'font-semibold text-slate-900 dark:text-slate-100'
+                : 'font-medium text-blue-600 dark:text-blue-400 hover:underline'
+            }`}
           >
-            Browse Storage
+            {CATEGORY_TITLES[activeCategory]}
           </button>
+          {activeCategoryFolder && (
+            <>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                {activeCategoryFolder.split('/').pop() || activeCategoryFolder}
+              </span>
+            </>
+          )}
         </div>
       ) : mode === 'search' ? (
         <div className="flex items-center justify-between px-1 text-xs text-slate-500 dark:text-slate-400">

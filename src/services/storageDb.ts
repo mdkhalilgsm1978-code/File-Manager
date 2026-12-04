@@ -530,6 +530,70 @@ export async function getSmartCategoryEntries(
   return Array.from(dedup.values()).sort((a, b) => b.modifiedAt - a.modifiedAt);
 }
 
+export async function getSmartCategoryFolders(
+  category: SmartCategoryId,
+  showHidden: boolean,
+  largeThresholdBytes: number
+): Promise<FileEntry[]> {
+  const files = (await getSmartCategoryEntries(category, showHidden, largeThresholdBytes)).filter(
+    (e) => !e.isFolder
+  );
+  const groups = new Map<string, FileEntry[]>();
+  for (const file of files) {
+    const slash = file.path.lastIndexOf('/');
+    const parentPath = slash > 0 ? file.path.slice(0, slash) : '';
+    if (!parentPath) continue;
+    const arr = groups.get(parentPath) || [];
+    arr.push(file);
+    groups.set(parentPath, arr);
+  }
+
+  const folders: FileEntry[] = [];
+  for (const [folderPath, groupFiles] of groups.entries()) {
+    const slash = folderPath.lastIndexOf('/');
+    const folderName = slash >= 0 ? folderPath.slice(slash + 1) : folderPath;
+    const totalSize = groupFiles.reduce((acc, f) => acc + f.size, 0);
+    const latestMod = groupFiles.reduce((acc, f) => Math.max(acc, f.modifiedAt), 0);
+    const sample = groupFiles[0];
+    folders.push({
+      id: `catfolder:${folderPath}`,
+      name: folderName || 'Storage',
+      parentId: null,
+      volume: sample.volume,
+      path: folderPath,
+      isFolder: true,
+      mimeType: 'inode/directory',
+      extension: '',
+      kind: 'folder',
+      size: totalSize,
+      createdAt: latestMod,
+      modifiedAt: latestMod,
+      isHidden: folderName.startsWith('.'),
+      isFavorite: false,
+      inTrash: false,
+      inSecureFolder: false,
+      itemCount: groupFiles.length,
+    });
+  }
+
+  return folders.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function getSmartCategoryFilesInFolder(
+  category: SmartCategoryId,
+  folderPath: string,
+  showHidden: boolean,
+  largeThresholdBytes: number
+): Promise<FileEntry[]> {
+  const files = await getSmartCategoryEntries(category, showHidden, largeThresholdBytes);
+  return files.filter((f) => {
+    if (f.isFolder) return false;
+    const slash = f.path.lastIndexOf('/');
+    const parentPath = slash > 0 ? f.path.slice(0, slash) : '';
+    return parentPath === folderPath;
+  });
+}
+
 export async function getRecentlyAccessedFiles(showHidden: boolean): Promise<FileEntry[]> {
   const all = await getAllEntriesRaw();
   return all
@@ -569,8 +633,10 @@ export async function listTrashEntries(): Promise<FileEntry[]> {
 
 export async function listSecureEntries(): Promise<FileEntry[]> {
   const all = await getAllEntriesRaw();
-  return all
-    .filter((e) => e.inSecureFolder && !e.inTrash)
+  const secured = all.filter((e) => e.inSecureFolder && !e.inTrash);
+  const securedIds = new Set(secured.map((e) => e.id));
+  return secured
+    .filter((e) => !e.parentId || !securedIds.has(e.parentId))
     .sort((a, b) => b.modifiedAt - a.modifiedAt);
 }
 
@@ -948,15 +1014,17 @@ export async function restoreFromTrash(
   onProgress?: (current: number, total: number) => void
 ): Promise<void> {
   const all = await getAllEntriesRaw();
-  const idSet = new Set(all.map((e) => e.id));
+  const activeParentSet = new Set(
+    all.filter((e) => e.isFolder && !e.inTrash && !e.inSecureFolder).map((e) => e.id)
+  );
   const toSave: FileEntry[] = [];
 
   for (let i = 0; i < ids.length; i++) {
     const entry = all.find((e) => e.id === ids[i]);
     if (!entry) continue;
-    const parentStillExists = entry.originalParentId ? idSet.has(entry.originalParentId) : true;
+    const parentStillExists = entry.originalParentId ? activeParentSet.has(entry.originalParentId) : true;
     const restoredParentId = parentStillExists ? (entry.originalParentId ?? null) : null;
-    const restoredPath = parentStillExists
+    const baseRestoredPath = parentStillExists
       ? (entry.originalPath || entry.path)
       : `/${getVolumeRootLabel(entry.volume)}/${entry.name}`;
 
@@ -965,17 +1033,20 @@ export async function restoreFromTrash(
       inTrash: false,
       trashedAt: undefined,
       parentId: restoredParentId,
-      path: restoredPath,
+      path: baseRestoredPath,
     });
 
     if (entry.isFolder) {
-      const prefix = `${entry.originalPath || entry.path}/`;
+      const oldPrefixBase = entry.originalPath || entry.path;
+      const prefix = `${oldPrefixBase}/`;
       for (const child of all) {
-        if (child.inTrash && (child.originalPath || child.path).startsWith(prefix)) {
+        const childOrig = child.originalPath || child.path;
+        if (child.inTrash && childOrig.startsWith(prefix)) {
           toSave.push({
             ...child,
             inTrash: false,
             trashedAt: undefined,
+            path: baseRestoredPath + childOrig.slice(oldPrefixBase.length),
           });
         }
       }
@@ -1059,24 +1130,50 @@ export async function markAccessed(id: string): Promise<void> {
 export async function moveToSecureFolder(
   ids: string[],
   onProgress?: (current: number, total: number) => void
-): Promise<void> {
+): Promise<number> {
   const all = await getAllEntriesRaw();
+  const seenIds = new Set<string>();
   const toSave: FileEntry[] = [];
+  let movedCount = 0;
 
   for (let i = 0; i < ids.length; i++) {
     const entry = all.find((e) => e.id === ids[i]);
-    if (!entry || entry.isFolder) continue;
-    toSave.push({
-      ...entry,
-      inSecureFolder: true,
-      inTrash: false,
-      isFavorite: false,
-      originalParentId: entry.parentId,
-      originalPath: entry.path,
-    });
+    if (!entry || entry.inSecureFolder || entry.inTrash) continue;
+    if (!seenIds.has(entry.id)) {
+      seenIds.add(entry.id);
+      toSave.push({
+        ...entry,
+        inSecureFolder: true,
+        inTrash: false,
+        isFavorite: false,
+        originalParentId: entry.parentId,
+        originalPath: entry.path,
+      });
+      movedCount++;
+    }
+    if (entry.isFolder) {
+      const prefix = `${entry.path}/`;
+      for (const child of all) {
+        if (!child.inTrash && !child.inSecureFolder && child.path.startsWith(prefix) && !seenIds.has(child.id)) {
+          seenIds.add(child.id);
+          toSave.push({
+            ...child,
+            inSecureFolder: true,
+            inTrash: false,
+            isFavorite: false,
+            originalParentId: child.parentId,
+            originalPath: child.path,
+          });
+        }
+      }
+    }
     onProgress?.(i + 1, ids.length);
   }
+  if (movedCount === 0) {
+    throw new Error('No valid items found to move into Secure Folder.');
+  }
   await putEntriesRaw(toSave);
+  return movedCount;
 }
 
 export async function restoreFromSecureFolder(
@@ -1092,14 +1189,29 @@ export async function restoreFromSecureFolder(
   for (let i = 0; i < ids.length; i++) {
     const entry = all.find((e) => e.id === ids[i]);
     if (!entry) continue;
+    const oldPath = entry.path;
+    const newPath = `${parentPath}/${entry.name}`;
     toSave.push({
       ...entry,
       inSecureFolder: false,
       parentId: targetParentId,
       volume: targetVolume,
-      path: `${parentPath}/${entry.name}`,
+      path: newPath,
       modifiedAt: Date.now(),
     });
+    if (entry.isFolder) {
+      const prefix = `${oldPath}/`;
+      for (const child of all) {
+        if (child.inSecureFolder && child.path.startsWith(prefix)) {
+          toSave.push({
+            ...child,
+            inSecureFolder: false,
+            volume: targetVolume,
+            path: newPath + child.path.slice(oldPath.length),
+          });
+        }
+      }
+    }
     onProgress?.(i + 1, ids.length);
   }
   await putEntriesRaw(toSave);

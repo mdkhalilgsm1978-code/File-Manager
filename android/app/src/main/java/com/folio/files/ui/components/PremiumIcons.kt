@@ -1,7 +1,14 @@
 package com.folio.files.ui.components
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
+import android.os.Build
+import android.util.LruCache
+import android.util.Size as AndroidSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -12,23 +19,129 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folio.files.data.repository.DeviceFileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class FolderBadgeType {
     NONE, DOWNLOADS, CAMERA, MUSIC, DOCS, ARCHIVES, HIDDEN
+}
+
+private object VideoThumbnailCache {
+    private val cache = object : LruCache<String, Bitmap>(64) {}
+
+    fun get(path: String): Bitmap? = cache.get(path)
+    fun put(path: String, bmp: Bitmap) {
+        cache.put(path, bmp)
+    }
+}
+
+@Composable
+fun VideoThumbnailImage(
+    path: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    fallback: @Composable () -> Unit
+) {
+    val cached = VideoThumbnailCache.get(path)
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = path) {
+        if (VideoThumbnailCache.get(path) != null) {
+            value = VideoThumbnailCache.get(path)
+            return@produceState
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(path)
+                if (!file.exists()) return@runCatching null
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ThumbnailUtils.createVideoThumbnail(file, AndroidSize(360, 360), null)
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+                bmp?.also { VideoThumbnailCache.put(path, it) }
+            }.getOrNull()
+        }
+        value = loaded
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        fallback()
+    }
+}
+
+@Composable
+fun FolioAppBarIcon(size: Dp = 30.dp) {
+    Canvas(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        drawRoundRect(
+            color = Color(0xFF2563EB),
+            topLeft = Offset.Zero,
+            size = Size(w, h),
+            cornerRadius = CornerRadius(w * 0.26f, w * 0.26f)
+        )
+        // Outer white folder silhouette matching launcher icon
+        val folder = Path().apply {
+            moveTo(w * 0.22f, h * 0.28f)
+            lineTo(w * 0.44f, h * 0.28f)
+            lineTo(w * 0.51f, h * 0.35f)
+            lineTo(w * 0.78f, h * 0.35f)
+            lineTo(w * 0.78f, h * 0.74f)
+            lineTo(w * 0.22f, h * 0.74f)
+            close()
+        }
+        drawPath(folder, color = Color.White)
+        // Inner blue accent lines
+        drawRoundRect(
+            color = Color(0xFF93C5FD),
+            topLeft = Offset(w * 0.31f, h * 0.44f),
+            size = Size(w * 0.38f, h * 0.07f),
+            cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+        )
+        drawRoundRect(
+            color = Color(0xFF3B82F6),
+            topLeft = Offset(w * 0.31f, h * 0.56f),
+            size = Size(w * 0.28f, h * 0.07f),
+            cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+        )
+    }
 }
 
 @Composable
@@ -41,7 +154,6 @@ fun ManilaFolderIcon(
             val w = this.size.width
             val h = this.size.height
 
-            // Back tab body
             val backPath = Path().apply {
                 moveTo(w * 0.12f, h * 0.16f)
                 lineTo(w * 0.39f, h * 0.16f)
@@ -53,7 +165,6 @@ fun ManilaFolderIcon(
             }
             drawPath(backPath, color = Color(0xFFC99254))
 
-            // Layered crisp paper sheets peeking out
             drawRoundRect(
                 color = Color(0xFFE2E8F0),
                 topLeft = Offset(w * 0.31f, h * 0.20f),
@@ -67,14 +178,12 @@ fun ManilaFolderIcon(
                 cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
             )
 
-            // Front warm tan flap
             drawRoundRect(
                 color = Color(0xFFE5B278),
                 topLeft = Offset(w * 0.12f, h * 0.31f),
                 size = Size(w * 0.72f, h * 0.55f),
                 cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
             )
-            // Bottom lip shadow
             drawRoundRect(
                 color = Color(0xFFD19A5C),
                 topLeft = Offset(w * 0.12f, h * 0.78f),
@@ -82,7 +191,6 @@ fun ManilaFolderIcon(
                 cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
             )
 
-            // Optional floating badge (matches reference Downloads folder)
             if (badge != FolderBadgeType.NONE) {
                 val bx = w * 0.06f
                 val by = h * 0.39f

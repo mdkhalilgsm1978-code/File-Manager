@@ -3,6 +3,7 @@ package com.folio.files.data.repository
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -18,9 +19,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.resume
 
 data class StorageVolumeInfo(
     val id: String,
@@ -39,7 +43,8 @@ data class DeviceFileItem(
     val modifiedAt: Long,
     val mimeType: String,
     val isHidden: Boolean,
-    val contentUri: Uri? = null
+    val contentUri: Uri? = null,
+    val itemCount: Int = 0
 )
 
 data class CategoryStat(
@@ -82,6 +87,32 @@ class AndroidStorageRepository(
 
     private val vaultDir: File
         get() = File(context.filesDir, ".folio_secure_vault").apply { mkdirs() }
+
+    private suspend fun scanMediaPaths(paths: List<String>) {
+        if (paths.isEmpty()) return
+        withTimeoutOrNull(1500L) {
+            suspendCancellableCoroutine { cont ->
+                var remaining = paths.size
+                MediaScannerConnection.scanFile(
+                    context,
+                    paths.toTypedArray(),
+                    null
+                ) { _, _ ->
+                    remaining--
+                    if (remaining <= 0 && cont.isActive) {
+                        cont.resume(Unit)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectScannablePaths(file: File): List<String> {
+        if (!file.exists()) return listOf(file.absolutePath)
+        if (!file.isDirectory) return listOf(file.absolutePath)
+        val list = file.walkTopDown().filter { it.isFile }.map { it.absolutePath }.take(100).toList()
+        return list.ifEmpty { listOf(file.absolutePath) }
+    }
 
     fun getAvailableVolumes(): List<StorageVolumeInfo> {
         val volumes = mutableListOf<StorageVolumeInfo>()
@@ -183,17 +214,42 @@ class AndroidStorageRepository(
             results
         }
 
+    private fun isImageFile(item: DeviceFileItem): Boolean {
+        val ext = File(item.path).extension.lowercase()
+        return !item.isDirectory && (item.mimeType.startsWith("image/") ||
+            ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"))
+    }
+
+    private fun isVideoFile(item: DeviceFileItem): Boolean {
+        val ext = File(item.path).extension.lowercase()
+        return !item.isDirectory && (item.mimeType.startsWith("video/") ||
+            ext in setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v"))
+    }
+
+    private fun isAudioFile(item: DeviceFileItem): Boolean {
+        val ext = File(item.path).extension.lowercase()
+        return !item.isDirectory && (item.mimeType.startsWith("audio/") ||
+            ext in setOf("mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"))
+    }
+
     suspend fun querySmartCategory(
         category: SmartCategory,
         showHidden: Boolean
     ): List<DeviceFileItem> = withContext(Dispatchers.IO) {
         when (category) {
-            SmartCategory.IMAGES -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, showHidden)
-            SmartCategory.VIDEOS -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, showHidden)
-            SmartCategory.AUDIO -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, showHidden)
+            SmartCategory.IMAGES ->
+                queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, showHidden)
+                    .filter(::isImageFile)
+            SmartCategory.VIDEOS ->
+                queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, showHidden)
+                    .filter(::isVideoFile)
+            SmartCategory.AUDIO ->
+                queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, showHidden)
+                    .filter(::isAudioFile)
             SmartCategory.DOWNLOADS -> {
                 val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                listDirectory(dlDir.absolutePath, showHidden).filter { !it.isDirectory }
+                if (!dlDir.exists()) emptyList()
+                else walkDirectoryFiles(dlDir, showHidden)
             }
             SmartCategory.DOCUMENTS -> queryByExtensions(
                 setOf("pdf", "doc", "docx", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv", "json"),
@@ -206,17 +262,70 @@ class AndroidStorageRepository(
                 walkVisibleFiles(showHidden)
                     .filter { it.modifiedAt >= cutoff }
                     .sortedByDescending { it.modifiedAt }
-                    .take(150)
+                    .take(250)
             }
             SmartCategory.LARGE -> {
                 val minBytes = 25L * 1024 * 1024
                 walkVisibleFiles(showHidden)
                     .filter { it.sizeBytes >= minBytes }
                     .sortedByDescending { it.sizeBytes }
-                    .take(150)
+                    .take(250)
             }
             SmartCategory.FAVORITES -> emptyList()
         }
+    }
+
+    suspend fun querySmartCategoryFolders(
+        category: SmartCategory,
+        showHidden: Boolean
+    ): List<DeviceFileItem> = withContext(Dispatchers.IO) {
+        val files = querySmartCategory(category, showHidden).filter { !it.isDirectory }
+        files.groupBy { File(it.path).parentFile?.absolutePath ?: "" }
+            .filterKeys { it.isNotEmpty() }
+            .map { (folderPath, groupFiles) ->
+                val folderObj = File(folderPath)
+                DeviceFileItem(
+                    path = folderPath,
+                    name = folderObj.name.ifBlank { "Storage" },
+                    isDirectory = true,
+                    sizeBytes = groupFiles.sumOf { it.sizeBytes },
+                    modifiedAt = groupFiles.maxOfOrNull { it.modifiedAt } ?: folderObj.lastModified(),
+                    mimeType = "inode/directory",
+                    isHidden = folderObj.name.startsWith("."),
+                    itemCount = groupFiles.size
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    suspend fun querySmartCategoryFilesInFolder(
+        category: SmartCategory,
+        folderPath: String,
+        showHidden: Boolean
+    ): List<DeviceFileItem> = withContext(Dispatchers.IO) {
+        querySmartCategory(category, showHidden)
+            .filter { !it.isDirectory && File(it.path).parentFile?.absolutePath == folderPath }
+    }
+
+    private fun walkDirectoryFiles(root: File, showHidden: Boolean): List<DeviceFileItem> {
+        if (!root.exists()) return emptyList()
+        val vaultCanonical = vaultDir.canonicalPath
+        val trashCanonical = trashDir.canonicalPath
+        val items = mutableListOf<DeviceFileItem>()
+
+        root.walkTopDown()
+            .onEnter { dir ->
+                val c = dir.canonicalPath
+                c != vaultCanonical &&
+                    c != trashCanonical &&
+                    (showHidden || !dir.name.startsWith("."))
+            }
+            .filter { file ->
+                !file.isDirectory && (showHidden || !file.name.startsWith("."))
+            }
+            .forEach { items += it.toDeviceFileItem() }
+
+        return items.sortedByDescending { it.modifiedAt }
     }
 
     private fun queryByExtensions(extensions: Set<String>, showHidden: Boolean): List<DeviceFileItem> =
@@ -283,7 +392,7 @@ class AndroidStorageRepository(
                 val path = cursor.getString(dataCol) ?: continue
                 if (path.startsWith(vaultCanonical) || path.startsWith(trashCanonical)) continue
                 val fileObj = File(path)
-                if (!fileObj.exists()) continue
+                if (!fileObj.exists() || !fileObj.isFile) continue
                 if (!showHidden && fileObj.name.startsWith(".")) continue
                 if (!seenPaths.add(path)) continue
 
@@ -292,7 +401,7 @@ class AndroidStorageRepository(
                     path = path,
                     name = cursor.getString(nameCol) ?: fileObj.name,
                     isDirectory = false,
-                    sizeBytes = cursor.getLong(sizeCol),
+                    sizeBytes = cursor.getLong(sizeCol).takeIf { it > 0 } ?: fileObj.length(),
                     modifiedAt = cursor.getLong(dateCol) * 1000L,
                     mimeType = cursor.getString(mimeCol) ?: "application/octet-stream",
                     isHidden = fileObj.name.startsWith("."),
@@ -317,6 +426,7 @@ class AndroidStorageRepository(
             runCatching {
                 val target = File(parentPath, name.trim())
                 target.writeText(content)
+                scanMediaPaths(listOf(target.absolutePath))
                 target
             }
         }
@@ -327,6 +437,7 @@ class AndroidStorageRepository(
             val dst = File(src.parentFile, newName.trim())
             if (dst.exists()) error("\"$newName\" already exists.")
             if (!src.renameTo(dst)) error("Rename failed.")
+            scanMediaPaths(listOf(src.absolutePath, dst.absolutePath))
             dst
         }
     }
@@ -334,12 +445,15 @@ class AndroidStorageRepository(
     fun copyFilesWithProgress(sources: List<File>, destDir: File): Flow<OperationProgress> = flow {
         try {
             val total = sources.size.coerceAtLeast(1)
+            val scanPaths = mutableListOf<String>()
             sources.forEachIndexed { index, src ->
                 emit(OperationProgress.Running(index, total, src.name))
                 val target = File(destDir, src.name)
                 if (src.isDirectory) src.copyRecursively(target, overwrite = false)
                 else src.copyTo(target, overwrite = false)
+                scanPaths += collectScannablePaths(target)
             }
+            scanMediaPaths(scanPaths)
             emit(OperationProgress.Completed)
         } catch (t: Throwable) {
             emit(OperationProgress.Failed(t.message ?: "Copy operation failed"))
@@ -349,28 +463,61 @@ class AndroidStorageRepository(
     fun moveFilesWithProgress(sources: List<File>, destDir: File): Flow<OperationProgress> = flow {
         try {
             val total = sources.size.coerceAtLeast(1)
+            val scanPaths = mutableListOf<String>()
             sources.forEachIndexed { index, src ->
                 emit(OperationProgress.Running(index, total, src.name))
                 val target = File(destDir, src.name)
+                scanPaths += collectScannablePaths(src)
                 if (!src.renameTo(target)) {
                     if (src.isDirectory) src.copyRecursively(target, overwrite = false)
                     else src.copyTo(target, overwrite = false)
-                    src.deleteRecursively()
+                    if (target.exists()) src.deleteRecursively()
                 }
+                scanPaths += collectScannablePaths(target)
             }
+            scanMediaPaths(scanPaths)
             emit(OperationProgress.Completed)
         } catch (t: Throwable) {
             emit(OperationProgress.Failed(t.message ?: "Move operation failed"))
         }
     }.flowOn(Dispatchers.IO)
 
+    private fun recursiveSize(file: File): Long {
+        if (!file.exists()) return 0L
+        if (!file.isDirectory) return file.length()
+        return file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    private fun uniqueFile(target: File): File {
+        if (!target.exists()) return target
+        val parent = target.parentFile ?: return target
+        val name = target.name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0 && !target.isDirectory) name.substring(0, dot) else name
+        val ext = if (dot > 0 && !target.isDirectory) name.substring(dot) else ""
+        var counter = 1
+        var candidate: File
+        do {
+            val suffix = if (counter == 1) " (Restored)" else " (Restored $counter)"
+            candidate = File(parent, "$base$suffix$ext")
+            counter++
+        } while (candidate.exists())
+        return candidate
+    }
+
     suspend fun moveToTrash(files: List<File>): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val scanTargets = mutableListOf<String>()
             for (src in files) {
+                if (!src.exists()) continue
                 val dest = File(trashDir, "${UUID.randomUUID()}_${src.name}")
-                val size = if (src.isDirectory) 0L else src.length()
-                if (!src.renameTo(dest)) {
-                    src.copyRecursively(dest, overwrite = true)
+                val size = recursiveSize(src)
+                scanTargets += collectScannablePaths(src)
+                val moved = src.renameTo(dest)
+                if (!moved) {
+                    if (src.isDirectory) src.copyRecursively(dest, overwrite = true)
+                    else src.copyTo(dest, overwrite = true)
+                    if (!dest.exists()) error("Failed to copy ${src.name} to Recycle Bin.")
                     src.deleteRecursively()
                 }
                 dao.insertTrash(
@@ -382,19 +529,39 @@ class AndroidStorageRepository(
                     )
                 )
             }
+            scanMediaPaths(scanTargets)
         }
     }
 
     suspend fun restoreFromTrash(entry: TrashEntryEntity): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val src = File(entry.trashPath)
-            val dst = File(entry.originalPath)
-            dst.parentFile?.mkdirs()
-            if (!src.renameTo(dst)) {
-                src.copyRecursively(dst, overwrite = true)
+            if (!src.exists()) {
+                error("File data in Recycle Bin is missing.")
+            }
+
+            val requestedDst = File(entry.originalPath)
+            val parentDir = requestedDst.parentFile?.apply { mkdirs() }
+                ?.takeIf { it.exists() && it.isDirectory }
+                ?: Environment.getExternalStorageDirectory()
+
+            val dst = uniqueFile(File(parentDir, requestedDst.name.ifBlank { entry.name }))
+
+            val moved = src.renameTo(dst)
+            if (!moved) {
+                if (src.isDirectory) {
+                    src.copyRecursively(dst, overwrite = true)
+                } else {
+                    src.copyTo(dst, overwrite = true)
+                }
+                if (!dst.exists()) {
+                    error("Failed to restore ${entry.name} to ${dst.parent}.")
+                }
                 src.deleteRecursively()
             }
+
             dao.deleteTrashRecord(entry.trashPath)
+            scanMediaPaths(collectScannablePaths(dst))
         }
     }
 
@@ -412,18 +579,27 @@ class AndroidStorageRepository(
         }
     }
 
-    suspend fun moveToSecureVault(files: List<File>): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun moveToSecureVault(files: List<File>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
+            var movedCount = 0
+            val scanTargets = mutableListOf<String>()
             for (src in files) {
-                if (src.isDirectory) continue
+                if (!src.exists()) continue
+                val isDir = src.isDirectory
                 val vaultName = "${UUID.randomUUID()}.vault"
                 val dst = File(vaultDir, vaultName)
-                val size = src.length()
-                val mime = src.toDeviceFileItem().mimeType
-                if (!src.renameTo(dst)) {
-                    src.copyTo(dst, overwrite = true)
-                    src.delete()
+                val size = recursiveSize(src)
+                val mime = if (isDir) "inode/directory" else src.toDeviceFileItem().mimeType
+                scanTargets += collectScannablePaths(src)
+
+                val moved = src.renameTo(dst)
+                if (!moved) {
+                    if (isDir) src.copyRecursively(dst, overwrite = true)
+                    else src.copyTo(dst, overwrite = true)
+                    if (!dst.exists()) error("Failed to move \"${src.name}\" into Secure Folder.")
+                    src.deleteRecursively()
                 }
+
                 dao.insertSecureRecord(
                     SecureVaultEntity(
                         vaultFileName = vaultName,
@@ -433,7 +609,11 @@ class AndroidStorageRepository(
                         sizeBytes = size
                     )
                 )
+                movedCount++
             }
+            if (movedCount == 0) error("No valid items found to move into Secure Folder.")
+            scanMediaPaths(scanTargets)
+            movedCount
         }
     }
 
@@ -443,20 +623,30 @@ class AndroidStorageRepository(
         withContext(Dispatchers.IO) {
             runCatching {
                 val src = File(vaultDir, entry.vaultFileName)
-                val dst = File(entry.originalPath)
-                dst.parentFile?.mkdirs()
-                if (!src.renameTo(dst)) {
-                    src.copyTo(dst, overwrite = true)
-                    src.delete()
+                if (!src.exists()) error("Protected item is missing from Secure Folder.")
+
+                val requestedDst = File(entry.originalPath)
+                val parentDir = requestedDst.parentFile?.apply { mkdirs() }
+                    ?.takeIf { it.exists() && it.isDirectory }
+                    ?: Environment.getExternalStorageDirectory()
+                val dst = uniqueFile(File(parentDir, requestedDst.name.ifBlank { entry.originalName }))
+
+                val moved = src.renameTo(dst)
+                if (!moved) {
+                    if (src.isDirectory) src.copyRecursively(dst, overwrite = true)
+                    else src.copyTo(dst, overwrite = true)
+                    if (!dst.exists()) error("Could not move \"${entry.originalName}\" out of Secure Folder.")
+                    src.deleteRecursively()
                 }
                 dao.deleteSecureRecord(entry.vaultFileName)
+                scanMediaPaths(collectScannablePaths(dst))
             }
         }
 
     suspend fun deleteFromSecureVault(entry: SecureVaultEntity): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                File(vaultDir, entry.vaultFileName).delete()
+                File(vaultDir, entry.vaultFileName).deleteRecursively()
                 dao.deleteSecureRecord(entry.vaultFileName)
             }
         }
@@ -469,9 +659,9 @@ class AndroidStorageRepository(
         val recentCutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
         val largeThreshold = 25L * 1024 * 1024
 
-        val images = allFiles.filter { it.mimeType.startsWith("image/") }
-        val videos = allFiles.filter { it.mimeType.startsWith("video/") }
-        val audio = allFiles.filter { it.mimeType.startsWith("audio/") }
+        val images = allFiles.filter(::isImageFile)
+        val videos = allFiles.filter(::isVideoFile)
+        val audio = allFiles.filter(::isAudioFile)
         val docs = allFiles.filter {
             File(it.path).extension.lowercase() in setOf("pdf", "doc", "docx", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv", "json")
         }

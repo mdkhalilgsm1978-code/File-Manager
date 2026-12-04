@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { FileEntry } from '../../types/files';
+import { getBlob } from '../../services/storageDb';
 import { FileIcon } from '../FileIcon';
 import { formatBytes, formatFullTimestamp } from '../../utils/formatters';
 
@@ -10,9 +11,44 @@ interface FilePropertiesModalProps {
 }
 
 export const FilePropertiesModal: React.FC<FilePropertiesModalProps> = ({ entry, onClose }) => {
+  const [resolution, setResolution] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let objUrl = '';
+    setResolution(null);
+    if (entry.kind === 'image' && entry.blobKey) {
+      getBlob(entry.blobKey).then((blob) => {
+        if (!active || !blob) return;
+        objUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (active && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            setResolution({ w: img.naturalWidth, h: img.naturalHeight });
+          }
+          if (objUrl) URL.revokeObjectURL(objUrl);
+        };
+        img.onerror = () => {
+          if (objUrl) URL.revokeObjectURL(objUrl);
+        };
+        img.src = objUrl;
+      });
+    }
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [entry.id, entry.kind, entry.blobKey]);
+
+  const mpText =
+    resolution && resolution.w > 0 && resolution.h > 0
+      ? `${resolution.w} × ${resolution.h} px (${((resolution.w * resolution.h) / 1_000_000).toFixed(1)} MP)`
+      : null;
+
   const rows = [
     { label: 'Name', value: entry.name },
     { label: 'Type', value: entry.isFolder ? 'Directory' : `${entry.extension.toUpperCase() || 'File'} (${entry.mimeType})` },
+    ...(mpText ? [{ label: 'Resolution', value: mpText }] : []),
     { label: 'Location', value: entry.path },
     { label: 'Volume', value: entry.volume === 'internal' ? 'Internal Storage' : 'External SD Card' },
     { label: 'Size', value: entry.isFolder ? 'Directory container' : `${formatBytes(entry.size)} (${entry.size.toLocaleString()} bytes)` },

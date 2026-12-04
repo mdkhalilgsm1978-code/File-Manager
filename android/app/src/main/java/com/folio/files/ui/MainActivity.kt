@@ -21,13 +21,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -42,6 +43,7 @@ import com.folio.files.data.preferences.ViewMode
 import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.data.repository.OperationProgress
 import com.folio.files.security.BiometricVaultGate
+import com.folio.files.ui.components.FolioAppBarIcon
 import com.folio.files.ui.screens.*
 import com.folio.files.update.GitHubAppUpdater
 import com.folio.files.update.UpdateDownloadState
@@ -93,6 +95,8 @@ private val FolioDarkColors = darkColorScheme(
     outlineVariant = Color(0xFF263041)
 )
 
+private val BOTTOM_TABS = listOf(BottomNavTab.HOME, BottomNavTab.TOOLS, BottomNavTab.SETTINGS)
+
 class MainActivity : FragmentActivity() {
 
     private val viewModel: FileManagerViewModel by viewModels()
@@ -119,6 +123,11 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        viewModel.lockVault()
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,7 +137,6 @@ class MainActivity : FragmentActivity() {
         setContent {
             val state by viewModel.uiState.collectAsState()
             val favorites by viewModel.favorites.collectAsState()
-            val recents by viewModel.recents.collectAsState()
             val trash by viewModel.trashEntries.collectAsState()
             val secureItems by viewModel.secureEntries.collectAsState()
 
@@ -193,8 +201,15 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            BackHandler(enabled = state.activeTab == BottomNavTab.BROWSE) {
-                if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+            BackHandler(
+                enabled = state.activeTab == BottomNavTab.BROWSE ||
+                    (state.activeTab == BottomNavTab.TOOLS && state.toolScreen != ToolSubScreen.HUB)
+            ) {
+                if (state.activeTab == BottomNavTab.BROWSE) {
+                    if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                } else {
+                    viewModel.selectToolScreen(ToolSubScreen.HUB)
+                }
             }
 
             MaterialTheme(colorScheme = colorScheme) {
@@ -202,11 +217,24 @@ class MainActivity : FragmentActivity() {
                     containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
                         TopAppBar(
+                            navigationIcon = {
+                                if (state.activeTab == BottomNavTab.BROWSE) {
+                                    IconButton(onClick = {
+                                        if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                                    }) {
+                                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Back")
+                                    }
+                                }
+                            },
                             title = {
-                                Text(
-                                    "Folio Files",
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FolioAppBarIcon(size = 28.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        "Folio Files",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -220,15 +248,17 @@ class MainActivity : FragmentActivity() {
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                             tonalElevation = 0.dp
                         ) {
-                            BottomNavTab.entries.forEach { tab ->
+                            BOTTOM_TABS.forEach { tab ->
                                 val icon = when (tab) {
                                     BottomNavTab.HOME -> Icons.Outlined.Home
-                                    BottomNavTab.BROWSE -> Icons.Outlined.Folder
                                     BottomNavTab.TOOLS -> Icons.Outlined.Build
                                     BottomNavTab.SETTINGS -> Icons.Outlined.Settings
+                                    BottomNavTab.BROWSE -> Icons.Outlined.Home
                                 }
+                                val selected = state.activeTab == tab ||
+                                    (tab == BottomNavTab.HOME && state.activeTab == BottomNavTab.BROWSE)
                                 NavigationBarItem(
-                                    selected = state.activeTab == tab,
+                                    selected = selected,
                                     onClick = { viewModel.selectTab(tab) },
                                     icon = { Icon(icon, contentDescription = tab.label) },
                                     label = { Text(tab.label) },
@@ -248,7 +278,6 @@ class MainActivity : FragmentActivity() {
                                 volumes = state.volumes,
                                 breakdown = state.breakdown,
                                 favorites = favorites,
-                                recents = recents,
                                 hasStoragePermission = hasPermissionState,
                                 onRequestPermission = requestPermissionsAction,
                                 onOpenVolume = viewModel::selectVolume,
@@ -257,16 +286,17 @@ class MainActivity : FragmentActivity() {
                                     viewModel.selectTab(BottomNavTab.TOOLS)
                                     viewModel.selectToolScreen(ToolSubScreen.ANALYZER)
                                 },
-                                onOpenSearch = { viewModel.selectTab(BottomNavTab.BROWSE) },
-                                onOpenRecent = viewModel::openItem
+                                onOpenSearch = { viewModel.selectVolume(0) }
                             )
 
                             BottomNavTab.BROWSE -> BrowseScreen(
                                 state = state,
                                 onSearchChange = viewModel::onSearchQueryChange,
                                 onSelectVolume = viewModel::selectVolume,
-                                onClearCategory = viewModel::clearCategory,
-                                onNavigateUp = { viewModel.navigateUp() },
+                                onSelectCategoryFolder = viewModel::openCategoryFolder,
+                                onNavigateUp = {
+                                    if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                                },
                                 onRefresh = viewModel::refreshAll,
                                 onToggleViewMode = {
                                     viewModel.updatePreferences { prefs ->
@@ -301,7 +331,6 @@ class MainActivity : FragmentActivity() {
                             BottomNavTab.TOOLS -> ToolsScreen(
                                 state = state,
                                 favorites = favorites,
-                                recents = recents,
                                 trash = trash,
                                 secureItems = secureItems,
                                 onNavigateSubScreen = viewModel::selectToolScreen,
@@ -321,17 +350,21 @@ class MainActivity : FragmentActivity() {
                                 onLockVault = viewModel::lockVault,
                                 onOpenSecureItem = { vaultEntry ->
                                     val vf = viewModel.repo.getVaultFile(vaultEntry.vaultFileName)
-                                    viewModel.openItem(
-                                        DeviceFileItem(
-                                            path = vf.absolutePath,
-                                            name = vaultEntry.originalName,
-                                            isDirectory = false,
-                                            sizeBytes = vaultEntry.sizeBytes,
-                                            modifiedAt = vaultEntry.encryptedAt,
-                                            mimeType = vaultEntry.mimeType,
-                                            isHidden = false
+                                    if (vaultEntry.mimeType == "inode/directory") {
+                                        viewModel.showMessage("Move \"${vaultEntry.originalName}\" out of Secure Folder to browse its files.")
+                                    } else {
+                                        viewModel.openItem(
+                                            DeviceFileItem(
+                                                path = vf.absolutePath,
+                                                name = vaultEntry.originalName,
+                                                isDirectory = false,
+                                                sizeBytes = vaultEntry.sizeBytes,
+                                                modifiedAt = vaultEntry.encryptedAt,
+                                                mimeType = vaultEntry.mimeType,
+                                                isHidden = false
+                                            )
                                         )
-                                    )
+                                    }
                                 },
                                 onRestoreVaultItem = viewModel::restoreFromVault,
                                 onDeleteVaultItem = viewModel::deleteFromVault,
@@ -348,7 +381,6 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
-                // Active Progress Dialog
                 val prog = state.progress
                 if (prog is OperationProgress.Running) {
                     AlertDialog(
@@ -367,13 +399,12 @@ class MainActivity : FragmentActivity() {
                     )
                 }
 
-                // Destination Folder Picker for Copy / Move
                 pendingCopyOrMove?.let { (isMove, paths) ->
                     AlertDialog(
                         onDismissRequest = { pendingCopyOrMove = null },
                         title = { Text(if (isMove) "Move to current folder?" else "Copy to current folder?") },
                         text = {
-                            Text("Target: ${state.currentPath}\nNavigate in Browse to another folder before tapping Confirm if needed.")
+                            Text("Target: ${state.currentPath}\nNavigate in storage to another folder before tapping Confirm if needed.")
                         },
                         confirmButton = {
                             Button(onClick = {
@@ -390,7 +421,6 @@ class MainActivity : FragmentActivity() {
                     )
                 }
 
-                // Media / Document / Archive / APK Viewers
                 state.activeViewer?.let { viewer ->
                     ViewerHost(
                         viewer = viewer,
@@ -411,7 +441,6 @@ class MainActivity : FragmentActivity() {
                     )
                 }
 
-                // In-App GitHub Release Auto-Updater Dialog
                 state.availableUpdate?.let { update ->
                     val dlState = state.updateDownloadState
                     AlertDialog(

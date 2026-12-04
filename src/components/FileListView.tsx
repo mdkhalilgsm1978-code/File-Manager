@@ -43,11 +43,15 @@ interface FileListViewProps {
   hideSecureOption?: boolean;
 }
 
+const videoThumbCache = new Map<string, string>();
+
 const ThumbnailLoader: React.FC<{ entry: FileEntry; size?: 'sm' | 'md' | 'lg' }> = ({
   entry,
   size = 'md',
 }) => {
-  const [thumbUrl, setThumbUrl] = useState<string>('');
+  const [thumbUrl, setThumbUrl] = useState<string>(() =>
+    entry.kind === 'video' && entry.blobKey ? videoThumbCache.get(entry.blobKey) || '' : ''
+  );
 
   useEffect(() => {
     let active = true;
@@ -58,6 +62,54 @@ const ThumbnailLoader: React.FC<{ entry: FileEntry; size?: 'sm' | 'md' | 'lg' }>
         objUrl = URL.createObjectURL(blob);
         setThumbUrl(objUrl);
       });
+    } else if (entry.kind === 'video' && entry.blobKey) {
+      const cached = videoThumbCache.get(entry.blobKey);
+      if (cached) {
+        setThumbUrl(cached);
+      } else {
+        getBlob(entry.blobKey).then((blob) => {
+          if (!active || !blob) return;
+          objUrl = URL.createObjectURL(blob);
+          const video = document.createElement('video');
+          video.muted = true;
+          video.playsInline = true;
+          video.preload = 'metadata';
+          const cleanup = () => {
+            if (objUrl) {
+              URL.revokeObjectURL(objUrl);
+              objUrl = '';
+            }
+          };
+          const capture = () => {
+            if (!active || video.videoWidth === 0 || video.videoHeight === 0) return;
+            const canvas = document.createElement('canvas');
+            const maxDim = 240;
+            const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+            canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+            canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+              if (entry.blobKey) videoThumbCache.set(entry.blobKey, dataUrl);
+              if (active) setThumbUrl(dataUrl);
+            }
+            cleanup();
+          };
+          video.onloadeddata = () => {
+            if (video.duration && Number.isFinite(video.duration) && video.duration > 0.2) {
+              video.currentTime = Math.min(0.5, video.duration / 2);
+            } else {
+              capture();
+            }
+          };
+          video.onseeked = capture;
+          video.onerror = cleanup;
+          video.src = objUrl;
+        });
+      }
+    } else {
+      setThumbUrl('');
     }
     return () => {
       active = false;
@@ -138,7 +190,7 @@ export const FileListView: React.FC<FileListViewProps> = ({
         key: 'secure',
         label: 'Move to Secure Folder',
         icon: <Lock className="w-4 h-4" />,
-        hidden: entry.isFolder || hideSecureOption,
+        hidden: hideSecureOption,
       },
       {
         key: 'share',
@@ -232,7 +284,9 @@ export const FileListView: React.FC<FileListViewProps> = ({
                   {entry.name}
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                  {entry.isFolder ? 'Folder' : formatBytes(entry.size)} · {formatDate(entry.modifiedAt)}
+                  {entry.isFolder && entry.itemCount !== undefined && entry.itemCount > 0
+                    ? `${entry.itemCount} ${entry.itemCount === 1 ? 'file' : 'files'} · ${formatBytes(entry.size)}`
+                    : `${entry.isFolder ? 'Folder' : formatBytes(entry.size)} · ${formatDate(entry.modifiedAt)}`}
                 </p>
               </div>
 
@@ -287,10 +341,13 @@ export const FileListView: React.FC<FileListViewProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                  {entry.isFolder
-                    ? 'Folder'
-                    : `${formatBytes(entry.size)} · ${entry.extension ? entry.extension.toUpperCase() : 'FILE'}`}{' '}
-                  · {formatDate(entry.modifiedAt)}
+                  {entry.isFolder && entry.itemCount !== undefined && entry.itemCount > 0
+                    ? `${entry.itemCount} ${entry.itemCount === 1 ? 'file' : 'files'} · ${formatBytes(entry.size)}`
+                    : `${
+                        entry.isFolder
+                          ? 'Folder'
+                          : `${formatBytes(entry.size)} · ${entry.extension ? entry.extension.toUpperCase() : 'FILE'}`
+                      } · ${formatDate(entry.modifiedAt)}`}
                 </p>
               </div>
             </div>

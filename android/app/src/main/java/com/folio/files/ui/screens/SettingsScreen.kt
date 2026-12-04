@@ -25,14 +25,13 @@ fun SettingsScreen(
     onCheckUpdates: () -> Unit
 ) {
     val prefs = state.preferences
-    var repoInput by remember(prefs.githubRepo) { mutableStateOf(prefs.githubRepo) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Appearance card (full-width 3-column selector with icons)
+        // Appearance card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -85,7 +84,7 @@ fun SettingsScreen(
             }
         }
 
-        // Display & Browsing card (full width!)
+        // Display & Browsing card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -154,7 +153,7 @@ fun SettingsScreen(
             }
         }
 
-        // Storage & Maintenance card (full width!)
+        // Storage & Maintenance card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -183,7 +182,7 @@ fun SettingsScreen(
             }
         }
 
-        // App Updates card (full width!)
+        // App Updates card — ONLY installed version and Check for Updates button (no repo name exposed!)
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -191,65 +190,43 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Installed version: v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = repoInput,
-                        onValueChange = { repoInput = it },
-                        label = { Text("GitHub Repository (owner/repo)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (repoInput.trim() != prefs.githubRepo && repoInput.trim().contains('/')) {
-                            OutlinedButton(
-                                onClick = {
-                                    onUpdatePreferences { it.copy(githubRepo = repoInput.trim()) }
-                                }
-                            ) {
-                                Text("Save Repo")
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                val trimmed = repoInput.trim()
-                                if (trimmed.contains('/') && trimmed != prefs.githubRepo) {
-                                    onUpdatePreferences { it.copy(githubRepo = trimmed) }
-                                }
-                                onCheckUpdates()
-                            },
-                            enabled = !state.checkingUpdates,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            if (state.checkingUpdates) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Checking...")
-                            } else {
-                                Text("Check for Updates")
-                            }
+                        Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Installed version: v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onCheckUpdates,
+                        enabled = !state.checkingUpdates,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (state.checkingUpdates) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Checking...")
+                        } else {
+                            Text("Check for Updates")
                         }
                     }
                 }
             }
         }
 
-        // About card (full width!)
+        // About card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),

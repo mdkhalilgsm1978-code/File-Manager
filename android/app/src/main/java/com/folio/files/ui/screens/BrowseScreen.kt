@@ -30,6 +30,7 @@ import com.folio.files.data.preferences.ViewMode
 import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.ui.FileManagerUiState
 import com.folio.files.ui.components.PremiumFileIcon
+import com.folio.files.ui.components.VideoThumbnailImage
 import com.folio.files.ui.formatBytes
 import com.folio.files.ui.formatTimestamp
 import java.io.File
@@ -39,7 +40,7 @@ fun BrowseScreen(
     state: FileManagerUiState,
     onSearchChange: (String) -> Unit,
     onSelectVolume: (Int) -> Unit,
-    onClearCategory: () -> Unit,
+    onSelectCategoryFolder: (String?) -> Unit,
     onNavigateUp: () -> Unit,
     onRefresh: () -> Unit,
     onToggleViewMode: () -> Unit,
@@ -74,7 +75,7 @@ fun BrowseScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Clean Surface Search Bar
+        // Search Bar
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             shape = RoundedCornerShape(16.dp),
@@ -104,8 +105,10 @@ fun BrowseScreen(
             )
         }
 
-        // Mode Header: Category Banner OR Volume Switcher + New Folder / New Note Buttons
+        // Mode Header: Smart Category Breadcrumb (with folder grouping) OR Volume Switcher
         if (state.activeCategory != null) {
+            val catTitle = state.activeCategory.name.lowercase().replaceFirstChar { it.uppercase() }
+            val folderName = state.activeCategoryFolder?.let { File(it).name }
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(16.dp),
@@ -113,23 +116,37 @@ fun BrowseScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column {
+                    TextButton(
+                        onClick = { onSelectCategoryFolder(null) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
                         Text(
-                            "Smart Category",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = state.activeCategory.name.lowercase().replaceFirstChar { it.uppercase() },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            text = catTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (folderName == null) FontWeight.Bold else FontWeight.Medium
                         )
                     }
-                    FilledTonalButton(onClick = onClearCategory) { Text("Browse Storage") }
+                    if (folderName != null) {
+                        Icon(
+                            Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = folderName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
                 }
             }
         } else {
@@ -176,7 +193,7 @@ fun BrowseScreen(
             }
         }
 
-        // Row 1 of Toolbar: Clean Scrollable Breadcrumb Trail (never squished!)
+        // Breadcrumb Trail in normal folder browsing
         if (state.activeCategory == null) {
             Row(
                 modifier = Modifier
@@ -231,13 +248,13 @@ fun BrowseScreen(
             }
         }
 
-        // Row 2 of Toolbar: Item count + clean grouped View/Sort/Hidden/Refresh controls
+        // Toolbar Row: Item count + Up/Refresh/Hidden/Sort/View
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${state.entries.size} ${if (state.entries.size == 1) "item" else "items"}",
+                text = if (state.isLoading) "Loading..." else "${state.entries.size} ${if (state.entries.size == 1) "item" else "items"}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -455,6 +472,18 @@ fun BrowseScreen(
     }
 }
 
+private fun isVideoMimeOrExt(item: DeviceFileItem): Boolean {
+    if (item.isDirectory) return false
+    if (item.mimeType.startsWith("video/")) return true
+    return File(item.path).extension.lowercase() in setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
+}
+
+private fun isImageMimeOrExt(item: DeviceFileItem): Boolean {
+    if (item.isDirectory) return false
+    if (item.mimeType.startsWith("image/")) return true
+    return File(item.path).extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GridFileCard(
@@ -475,19 +504,37 @@ private fun GridFileCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (item.mimeType.startsWith("image/")) {
-                AsyncImage(
-                    model = File(item.path),
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))
-                )
-            } else {
-                PremiumFileIcon(item = item, size = 56.dp)
+            when {
+                isImageMimeOrExt(item) -> {
+                    AsyncImage(
+                        model = File(item.path),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+                isVideoMimeOrExt(item) -> {
+                    VideoThumbnailImage(
+                        path = item.path,
+                        contentDescription = item.name,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                    ) {
+                        PremiumFileIcon(item = item, size = 56.dp)
+                    }
+                }
+                else -> {
+                    PremiumFileIcon(item = item, size = 56.dp)
+                }
             }
             Text(
                 item.name,
@@ -496,6 +543,15 @@ private fun GridFileCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (item.isDirectory && item.itemCount > 0) {
+                Text(
+                    "${item.itemCount} ${if (item.itemCount == 1) "file" else "files"} · ${formatBytes(item.sizeBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (selectionMode) {
                 Icon(
                     if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
@@ -539,21 +595,40 @@ private fun ListFileRow(
         ListItem(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = {
-                if (item.mimeType.startsWith("image/")) {
-                    AsyncImage(
-                        model = File(item.path),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
-                    )
-                } else {
-                    PremiumFileIcon(item = item, size = 44.dp)
+                when {
+                    isImageMimeOrExt(item) -> {
+                        AsyncImage(
+                            model = File(item.path),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                    isVideoMimeOrExt(item) -> {
+                        VideoThumbnailImage(
+                            path = item.path,
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
+                        ) {
+                            PremiumFileIcon(item = item, size = 44.dp)
+                        }
+                    }
+                    else -> {
+                        PremiumFileIcon(item = item, size = 44.dp)
+                    }
                 }
             },
             headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium) },
             supportingContent = {
-                val sizeText = if (item.isDirectory) "Folder" else formatBytes(item.sizeBytes)
-                Text("$sizeText · ${formatTimestamp(item.modifiedAt)}", maxLines = 1)
+                val sub = when {
+                    item.isDirectory && item.itemCount > 0 ->
+                        "${item.itemCount} ${if (item.itemCount == 1) "file" else "files"} · ${formatBytes(item.sizeBytes)}"
+                    item.isDirectory ->
+                        "Folder · ${formatTimestamp(item.modifiedAt)}"
+                    else ->
+                        "${formatBytes(item.sizeBytes)} · ${formatTimestamp(item.modifiedAt)}"
+                }
+                Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             trailingContent = {
                 Box {
@@ -566,8 +641,8 @@ private fun ListFileRow(
                         DropdownMenuItem(text = { Text("Move to...") }, onClick = { menuOpen = false; onMove() })
                         DropdownMenuItem(text = { Text("Favorite") }, onClick = { menuOpen = false; onFavorite() })
                         DropdownMenuItem(text = { Text("Compress to ZIP") }, onClick = { menuOpen = false; onCompress() })
+                        DropdownMenuItem(text = { Text("Move to Secure Folder") }, onClick = { menuOpen = false; onSecure() })
                         if (!item.isDirectory) {
-                            DropdownMenuItem(text = { Text("Move to Secure Folder") }, onClick = { menuOpen = false; onSecure() })
                             DropdownMenuItem(text = { Text("Share") }, onClick = { menuOpen = false; onShare() })
                         }
                         DropdownMenuItem(text = { Text("Properties") }, onClick = { menuOpen = false; onProperties() })

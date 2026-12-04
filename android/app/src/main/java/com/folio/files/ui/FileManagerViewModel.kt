@@ -15,9 +15,9 @@ import com.folio.files.security.BiometricVaultGate
 import com.folio.files.update.AppReleaseInfo
 import com.folio.files.update.GitHubAppUpdater
 import com.folio.files.update.UpdateDownloadState
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.security.SecureRandom
@@ -33,7 +33,7 @@ enum class BottomNavTab(val label: String) {
 }
 
 enum class ToolSubScreen {
-    HUB, ANALYZER, TRASH, SECURE, FAVORITES, RECENTS
+    HUB, ANALYZER, TRASH, SECURE, FAVORITES
 }
 
 sealed interface ActiveViewer {
@@ -54,6 +54,7 @@ data class FileManagerUiState(
     val currentVolumeIndex: Int = 0,
     val currentPath: String = Environment.getExternalStorageDirectory().absolutePath,
     val activeCategory: SmartCategory? = null,
+    val activeCategoryFolder: String? = null,
     val searchQuery: String = "",
     val entries: List<DeviceFileItem> = emptyList(),
     val isLoading: Boolean = false,
@@ -87,15 +88,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val favorites: StateFlow<List<FavoriteEntity>> = dao.observeFavorites()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
-    val recents: StateFlow<List<RecentHistoryEntity>> = dao.observeRecents()
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-
     val trashEntries: StateFlow<List<TrashEntryEntity>> = dao.observeTrash()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val secureEntries: StateFlow<List<SecureVaultEntity>> = dao.observeSecureVault()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    private var browseJob: Job? = null
     private var updateDownloadJob: Job? = null
 
     init {
@@ -115,13 +114,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 activeTab = tab,
-                toolScreen = if (tab == BottomNavTab.TOOLS) ToolSubScreen.HUB else it.toolScreen
+                toolScreen = if (tab == BottomNavTab.TOOLS) ToolSubScreen.HUB else it.toolScreen,
+                vaultUnlocked = false
             )
         }
     }
 
     fun selectToolScreen(screen: ToolSubScreen) {
-        _uiState.update { it.copy(toolScreen = screen) }
+        _uiState.update {
+            it.copy(
+                toolScreen = screen,
+                vaultUnlocked = if (screen != ToolSubScreen.SECURE) false else it.vaultUnlocked
+            )
+        }
         if (screen == ToolSubScreen.ANALYZER) refreshBreakdown()
     }
 
@@ -148,27 +153,51 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun selectVolume(index: Int) {
         val vols = _uiState.value.volumes
         val vol = vols.getOrNull(index) ?: return
+        browseJob?.cancel()
         _uiState.update {
             it.copy(
                 currentVolumeIndex = index,
                 currentPath = vol.rootPath,
                 activeCategory = null,
+                activeCategoryFolder = null,
                 searchQuery = "",
                 selectedPaths = emptySet(),
-                activeTab = BottomNavTab.BROWSE
+                entries = emptyList(),
+                isLoading = true,
+                activeTab = BottomNavTab.BROWSE,
+                vaultUnlocked = false
             )
         }
         loadBrowseItems()
     }
 
     fun openDirectory(path: String) {
+        browseJob?.cancel()
         _uiState.update {
             it.copy(
                 currentPath = path,
                 activeCategory = null,
+                activeCategoryFolder = null,
                 searchQuery = "",
                 selectedPaths = emptySet(),
-                activeTab = BottomNavTab.BROWSE
+                entries = emptyList(),
+                isLoading = true,
+                activeTab = BottomNavTab.BROWSE,
+                vaultUnlocked = false
+            )
+        }
+        loadBrowseItems()
+    }
+
+    fun openCategoryFolder(folderPath: String?) {
+        browseJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeCategoryFolder = folderPath,
+                searchQuery = "",
+                selectedPaths = emptySet(),
+                entries = emptyList(),
+                isLoading = true
             )
         }
         loadBrowseItems()
@@ -176,9 +205,29 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun navigateUp(): Boolean {
         val state = _uiState.value
-        if (state.activeCategory != null || state.searchQuery.isNotBlank()) {
-            _uiState.update { it.copy(activeCategory = null, searchQuery = "") }
+        if (state.searchQuery.isNotBlank()) {
+            browseJob?.cancel()
+            _uiState.update {
+                it.copy(searchQuery = "", entries = emptyList(), isLoading = true, selectedPaths = emptySet())
+            }
             loadBrowseItems()
+            return true
+        }
+        if (state.activeCategory != null) {
+            if (state.activeCategoryFolder != null) {
+                openCategoryFolder(null)
+                return true
+            }
+            browseJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    activeCategory = null,
+                    activeCategoryFolder = null,
+                    entries = emptyList(),
+                    selectedPaths = emptySet(),
+                    activeTab = BottomNavTab.HOME
+                )
+            }
             return true
         }
         val rootPath = state.volumes.getOrNull(state.currentVolumeIndex)?.rootPath
@@ -190,34 +239,58 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openSmartCategory(category: SmartCategory) {
+        browseJob?.cancel()
         _uiState.update {
             it.copy(
                 activeCategory = category,
+                activeCategoryFolder = null,
                 searchQuery = "",
                 selectedPaths = emptySet(),
-                activeTab = BottomNavTab.BROWSE
+                entries = emptyList(),
+                isLoading = true,
+                activeTab = BottomNavTab.BROWSE,
+                vaultUnlocked = false
             )
         }
         loadBrowseItems()
     }
 
     fun clearCategory() {
-        _uiState.update { it.copy(activeCategory = null, selectedPaths = emptySet()) }
+        browseJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeCategory = null,
+                activeCategoryFolder = null,
+                selectedPaths = emptySet(),
+                entries = emptyList(),
+                isLoading = true
+            )
+        }
         loadBrowseItems()
     }
 
     fun onSearchQueryChange(query: String) {
-        _uiState.update { it.copy(searchQuery = query, selectedPaths = emptySet()) }
+        browseJob?.cancel()
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                selectedPaths = emptySet(),
+                entries = emptyList(),
+                isLoading = true
+            )
+        }
         loadBrowseItems()
     }
 
     fun loadBrowseItems() {
-        viewModelScope.launch {
+        browseJob?.cancel()
+        browseJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val st = _uiState.value
             val showHidden = st.preferences.showHidden
             val raw = when {
-                st.searchQuery.isNotBlank() -> repo.searchFiles(st.currentPath, st.searchQuery, showHidden)
+                st.searchQuery.isNotBlank() ->
+                    repo.searchFiles(st.currentPath, st.searchQuery, showHidden)
                 st.activeCategory == SmartCategory.FAVORITES -> {
                     favorites.value.mapNotNull { fav ->
                         val f = File(fav.path)
@@ -232,10 +305,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         ) else null
                     }
                 }
-                st.activeCategory != null -> repo.querySmartCategory(st.activeCategory, showHidden)
+                st.activeCategory != null && st.activeCategoryFolder != null ->
+                    repo.querySmartCategoryFilesInFolder(st.activeCategory, st.activeCategoryFolder, showHidden)
+                st.activeCategory != null ->
+                    repo.querySmartCategoryFolders(st.activeCategory, showHidden)
                 else -> repo.listDirectory(st.currentPath, showHidden)
             }
 
+            if (!isActive) return@launch
             val sorted = sortItems(raw, st.preferences.sortField, st.preferences.sortAscending)
             _uiState.update { it.copy(entries = sorted, isLoading = false) }
         }
@@ -278,36 +355,39 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun openItem(item: DeviceFileItem) {
         if (item.isDirectory) {
-            openDirectory(item.path)
+            val activeCat = _uiState.value.activeCategory
+            if (activeCat != null && activeCat != SmartCategory.FAVORITES) {
+                openCategoryFolder(item.path)
+            } else {
+                openDirectory(item.path)
+            }
             return
-        }
-
-        viewModelScope.launch {
-            dao.recordRecent(
-                RecentHistoryEntity(
-                    path = item.path,
-                    name = item.name,
-                    mimeType = item.mimeType,
-                    sizeBytes = item.sizeBytes
-                )
-            )
         }
 
         val ext = File(item.path).extension.lowercase()
         val list = _uiState.value.entries
+        val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+        val videoExts = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
+        val audioExts = setOf("mp3", "wav", "ogg", "flac", "m4a", "aac", "opus")
         when {
-            item.mimeType.startsWith("image/") -> {
-                val imgs = list.filter { it.mimeType.startsWith("image/") }.ifEmpty { listOf(item) }
+            item.mimeType.startsWith("image/") || ext in imageExts -> {
+                val imgs = list.filter {
+                    !it.isDirectory && (it.mimeType.startsWith("image/") || File(it.path).extension.lowercase() in imageExts)
+                }.ifEmpty { listOf(item) }
                 val idx = imgs.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
                 _uiState.update { it.copy(activeViewer = ActiveViewer.ImageGallery(imgs, idx)) }
             }
-            item.mimeType.startsWith("video/") -> {
-                val vids = list.filter { it.mimeType.startsWith("video/") }.ifEmpty { listOf(item) }
+            item.mimeType.startsWith("video/") || ext in videoExts -> {
+                val vids = list.filter {
+                    !it.isDirectory && (it.mimeType.startsWith("video/") || File(it.path).extension.lowercase() in videoExts)
+                }.ifEmpty { listOf(item) }
                 val idx = vids.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
                 _uiState.update { it.copy(activeViewer = ActiveViewer.MediaPlayback(vids, idx, true)) }
             }
-            item.mimeType.startsWith("audio/") -> {
-                val tracks = list.filter { it.mimeType.startsWith("audio/") }.ifEmpty { listOf(item) }
+            item.mimeType.startsWith("audio/") || ext in audioExts -> {
+                val tracks = list.filter {
+                    !it.isDirectory && (it.mimeType.startsWith("audio/") || File(it.path).extension.lowercase() in audioExts)
+                }.ifEmpty { listOf(item) }
                 val idx = tracks.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
                 _uiState.update { it.copy(activeViewer = ActiveViewer.MediaPlayback(tracks, idx, false)) }
             }
@@ -526,10 +606,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         viewModelScope.launch {
             repo.moveToSecureVault(paths.map(::File))
-                .onSuccess {
+                .onSuccess { count ->
                     clearSelection()
                     refreshAll()
-                    showMessage("Moved to Secure Folder.")
+                    showMessage("Moved $count item(s) to Secure Folder.")
                 }
                 .onFailure { showMessage(it.message ?: "Failed to move to Secure Folder.") }
         }
@@ -538,8 +618,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun restoreFromVault(entry: SecureVaultEntity) {
         viewModelScope.launch {
             repo.restoreFromSecureVault(entry)
-            refreshAll()
-            showMessage("Moved \"${entry.originalName}\" out of Secure Folder.")
+                .onSuccess {
+                    refreshAll()
+                    showMessage("Moved \"${entry.originalName}\" out of Secure Folder.")
+                }
+                .onFailure { showMessage(it.message ?: "Failed to move item out.") }
         }
     }
 
@@ -561,10 +644,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun checkForAppUpdates(silent: Boolean = false) {
         if (_uiState.value.checkingUpdates) return
-        val repoSlug = _uiState.value.preferences.githubRepo
         viewModelScope.launch {
             _uiState.update { it.copy(checkingUpdates = true) }
-            val result = GitHubAppUpdater.checkLatestRelease(repoSlug)
+            val result = GitHubAppUpdater.checkLatestRelease(BuildConfig.GITHUB_REPO)
             _uiState.update { it.copy(checkingUpdates = false) }
 
             result.onSuccess { release ->

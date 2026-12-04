@@ -38,7 +38,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onNotify,
 }) => {
   const [clearing, setClearing] = useState(false);
-  const [repoInput, setRepoInput] = useState(settings.githubRepo);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [latestRelease, setLatestRelease] = useState<{
     tagName: string;
@@ -69,13 +68,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleCheckUpdates = async () => {
-    const cleanRepo = repoInput.trim().replace(/^https:\/\/github\.com\//, '').replace(/^\/+|\/+$/g, '');
+    const cleanRepo = (settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles')
+      .trim()
+      .replace(/^https:\/\/github\.com\//, '')
+      .replace(/^\/+|\/+$/g, '');
     if (!cleanRepo.includes('/')) {
-      onNotify('Enter repository in owner/repo format.');
+      onNotify('Update source not configured.');
       return;
-    }
-    if (cleanRepo !== settings.githubRepo) {
-      await onUpdateSettings({ githubRepo: cleanRepo });
     }
     setCheckingUpdate(true);
     try {
@@ -422,7 +421,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               App Updates
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Checks GitHub Releases for newer APK versions (v{CURRENT_VERSION} installed)
+              Installed version: v{CURRENT_VERSION}
             </p>
           </div>
           <button
@@ -433,25 +432,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
             <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
           </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={repoInput}
-            onChange={(e) => setRepoInput(e.target.value)}
-            placeholder="owner/repo"
-            aria-label="GitHub repository"
-            className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-xs font-mono-tabular text-slate-800 dark:text-slate-200"
-          />
-          {repoInput.trim() !== settings.githubRepo && repoInput.trim().includes('/') && (
-            <button
-              onClick={() => onUpdateSettings({ githubRepo: repoInput.trim() })}
-              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium"
-            >
-              Save Repo
-            </button>
-          )}
         </div>
 
         {latestRelease && (

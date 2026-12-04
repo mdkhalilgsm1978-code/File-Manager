@@ -50,6 +50,7 @@ export interface FileEntry {
   originalPath?: string;
   inSecureFolder: boolean;
   blobKey?: string;
+  itemCount?: number;
 }
 
 export interface AppSettings {
@@ -133,5 +134,4 @@ export type ToolScreen =
   | 'trash'
   | 'secure'
   | 'favorites'
-  | 'recents'
   | 'mounted';

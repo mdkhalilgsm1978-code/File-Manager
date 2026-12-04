@@ -26,7 +26,6 @@ import com.folio.files.ui.FileManagerUiState
 import com.folio.files.ui.ToolSubScreen
 import com.folio.files.ui.components.PremiumFileIcon
 import com.folio.files.ui.formatBytes
-import com.folio.files.ui.formatTimestamp
 import java.io.File
 
 private data class ToolCardSpec(
@@ -43,7 +42,6 @@ private data class ToolCardSpec(
 fun ToolsScreen(
     state: FileManagerUiState,
     favorites: List<FavoriteEntity>,
-    recents: List<RecentHistoryEntity>,
     trash: List<TrashEntryEntity>,
     secureItems: List<SecureVaultEntity>,
     onNavigateSubScreen: (ToolSubScreen) -> Unit,
@@ -99,15 +97,6 @@ fun ToolsScreen(
                     icon = Icons.Outlined.Favorite,
                     iconTint = Color(0xFFD97706),
                     iconBg = Color(0xFFFEF3C7)
-                ),
-                ToolCardSpec(
-                    screen = ToolSubScreen.RECENTS,
-                    title = "Recent Files History",
-                    desc = "Chronological log of recently opened and edited files",
-                    metric = "${recents.size} ${if (recents.size == 1) "file" else "files"}",
-                    icon = Icons.Outlined.History,
-                    iconTint = Color(0xFF059669),
-                    iconBg = Color(0xFFD1FAE5)
                 )
             )
 
@@ -331,8 +320,8 @@ fun ToolsScreen(
 
         ToolSubScreen.SECURE -> {
             val hasPin = state.preferences.securePinHash != null
-            var pin by remember { mutableStateOf("") }
-            var pinError by remember { mutableStateOf("") }
+            var pin by remember(state.vaultUnlocked, state.toolScreen) { mutableStateOf("") }
+            var pinError by remember(state.vaultUnlocked, state.toolScreen) { mutableStateOf("") }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -341,9 +330,18 @@ fun ToolsScreen(
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        SubHeader("Secure Folder", onBack = { onNavigateSubScreen(ToolSubScreen.HUB) })
+                        SubHeader("Secure Folder", onBack = {
+                            pin = ""
+                            pinError = ""
+                            onLockVault()
+                            onNavigateSubScreen(ToolSubScreen.HUB)
+                        })
                         if (state.vaultUnlocked) {
-                            TextButton(onClick = onLockVault) { Text("Lock") }
+                            TextButton(onClick = {
+                                pin = ""
+                                pinError = ""
+                                onLockVault()
+                            }) { Text("Lock") }
                         }
                     }
                 }
@@ -367,7 +365,12 @@ fun ToolsScreen(
                                 )
                                 Button(
                                     enabled = pin.length >= 4,
-                                    onClick = { onSetupPin(pin) },
+                                    onClick = {
+                                        val entered = pin
+                                        pin = ""
+                                        pinError = ""
+                                        onSetupPin(entered)
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Enable Secure Folder")
@@ -397,14 +400,21 @@ fun ToolsScreen(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = {
-                                        if (!onVerifyPin(pin)) pinError = "Incorrect PIN"
+                                        val entered = pin
+                                        pin = ""
+                                        if (!onVerifyPin(entered)) pinError = "Incorrect PIN"
+                                        else pinError = ""
                                     }) {
                                         Icon(Icons.Outlined.LockOpen, contentDescription = null)
                                         Spacer(Modifier.width(6.dp))
                                         Text("Unlock")
                                     }
                                     if (state.preferences.biometricEnabled) {
-                                        OutlinedButton(onClick = onBiometricUnlock) {
+                                        OutlinedButton(onClick = {
+                                            pin = ""
+                                            pinError = ""
+                                            onBiometricUnlock()
+                                        }) {
                                             Icon(Icons.Outlined.Fingerprint, contentDescription = null)
                                             Spacer(Modifier.width(6.dp))
                                             Text("Biometric")
@@ -415,9 +425,19 @@ fun ToolsScreen(
                         }
                     }
                 } else if (secureItems.isEmpty()) {
-                    item { EmptyToolCard("Secure Folder is empty", "Select a file in Browse and move it to Secure Folder to protect it.") }
+                    item { EmptyToolCard("Secure Folder is empty", "Select a file or folder in storage and move it to Secure Folder to protect it.") }
                 } else {
                     items(secureItems, key = { it.vaultFileName }) { item ->
+                        val isDir = item.mimeType == "inode/directory"
+                        val iconItem = DeviceFileItem(
+                            path = item.originalPath,
+                            name = item.originalName,
+                            isDirectory = isDir,
+                            sizeBytes = item.sizeBytes,
+                            modifiedAt = item.encryptedAt,
+                            mimeType = item.mimeType,
+                            isHidden = false
+                        )
                         Surface(
                             modifier = Modifier.fillMaxWidth().clickable { onOpenSecureItem(item) },
                             shape = RoundedCornerShape(16.dp),
@@ -426,8 +446,9 @@ fun ToolsScreen(
                         ) {
                             ListItem(
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                leadingContent = { PremiumFileIcon(item = iconItem, size = 40.dp) },
                                 headlineContent = { Text(item.originalName, fontWeight = FontWeight.Medium) },
-                                supportingContent = { Text(formatBytes(item.sizeBytes)) },
+                                supportingContent = { Text(if (isDir) "Folder · ${formatBytes(item.sizeBytes)}" else formatBytes(item.sizeBytes)) },
                                 trailingContent = {
                                     Row {
                                         TextButton(onClick = { onRestoreVaultItem(item) }) { Text("Move Out") }
@@ -451,7 +472,7 @@ fun ToolsScreen(
             ) {
                 item { SubHeader("Favorites", onBack = { onNavigateSubScreen(ToolSubScreen.HUB) }) }
                 if (favorites.isEmpty()) {
-                    item { EmptyToolCard("No favorites yet", "Mark important files or folders as Favorite in Browse.") }
+                    item { EmptyToolCard("No favorites yet", "Mark important files or folders as Favorite in storage.") }
                 } else {
                     items(favorites, key = { it.path }) { fav ->
                         val f = File(fav.path)
@@ -470,40 +491,6 @@ fun ToolsScreen(
                                 leadingContent = { PremiumFileIcon(item = fileItem, size = 40.dp) },
                                 headlineContent = { Text(fav.name, fontWeight = FontWeight.Medium) },
                                 supportingContent = { Text(fav.path) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        ToolSubScreen.RECENTS -> {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item { SubHeader("Recent History", onBack = { onNavigateSubScreen(ToolSubScreen.HUB) }) }
-                if (recents.isEmpty()) {
-                    item { EmptyToolCard("No recent history", "Files you open in Browse will appear here.") }
-                } else {
-                    items(recents, key = { it.path }) { rec ->
-                        val f = File(rec.path)
-                        val fileItem = DeviceFileItem(
-                            f.absolutePath, f.name, f.isDirectory, rec.sizeBytes, f.lastModified(),
-                            rec.mimeType, f.name.startsWith(".")
-                        )
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().clickable { if (f.exists()) onOpenFile(fileItem) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            ListItem(
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                leadingContent = { PremiumFileIcon(item = fileItem, size = 40.dp) },
-                                headlineContent = { Text(rec.name, fontWeight = FontWeight.Medium) },
-                                supportingContent = { Text("${formatBytes(rec.sizeBytes)} · ${formatTimestamp(rec.accessedAt)}") }
                             )
                         }
                     }

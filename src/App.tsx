@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FolderKanban,
+  ArrowLeft,
   Home,
   Moon,
   Settings as SettingsIcon,
@@ -31,9 +31,10 @@ import {
   extractZipArchive,
   getBlob,
   getCategoryStats,
-  getRecentlyAccessedFiles,
   getSettings,
   getSmartCategoryEntries,
+  getSmartCategoryFilesInFolder,
+  getSmartCategoryFolders,
   getStorageBreakdown,
   importFiles,
   listDirectory,
@@ -49,6 +50,7 @@ import {
 } from './services/storageDb';
 import { shareFileBlob, triggerBlobDownload } from './services/localMountService';
 import { isTextEditable, sortEntries } from './utils/formatters';
+import { FolioLogoSvg } from './components/FileIcon';
 import { HomeView } from './components/views/HomeView';
 import { BrowseView } from './components/views/BrowseView';
 import { ToolsView } from './components/views/ToolsView';
@@ -88,10 +90,12 @@ export default function App() {
     { id: null, name: 'Internal Storage' },
   ]);
   const [activeCategory, setActiveCategory] = useState<SmartCategoryId | null>(null);
+  const [activeCategoryFolder, setActiveCategoryFolder] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [rawEntries, setRawEntries] = useState<FileEntry[]>([]);
   const [loadingDir, setLoadingDir] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const browseSeqRef = useRef(0);
 
   // Home & Tools summary state
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
@@ -107,7 +111,6 @@ export default function App() {
     large: { count: 0, bytes: 0 },
     favorites: { count: 0, bytes: 0 },
   });
-  const [recentFiles, setRecentFiles] = useState<FileEntry[]>([]);
   const [favoriteFiles, setFavoriteFiles] = useState<FileEntry[]>([]);
 
   // Viewers & Modals
@@ -155,37 +158,50 @@ export default function App() {
 
   const refreshSummaries = useCallback(async (cfg: AppSettings) => {
     const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
-    const [bd, stats, recents, favs] = await Promise.all([
+    const [bd, stats, favs] = await Promise.all([
       getStorageBreakdown(),
       getCategoryStats(cfg.showHidden, thresholdBytes),
-      getRecentlyAccessedFiles(cfg.showHidden),
       getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
     ]);
     setBreakdown(bd);
     setCategoryStats(stats);
-    setRecentFiles(recents);
     setFavoriteFiles(favs);
   }, []);
 
   const refreshBrowseEntries = useCallback(
     async (cfg: AppSettings) => {
+      const seq = ++browseSeqRef.current;
+      setRawEntries([]);
       setLoadingDir(true);
       try {
         const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
         let list: FileEntry[] = [];
         if (searchQuery.trim()) {
           list = await searchEntries(searchQuery, cfg.showHidden);
+        } else if (activeCategory === 'favorites') {
+          list = await getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes);
+        } else if (activeCategory && activeCategoryFolder) {
+          list = await getSmartCategoryFilesInFolder(
+            activeCategory,
+            activeCategoryFolder,
+            cfg.showHidden,
+            thresholdBytes
+          );
         } else if (activeCategory) {
-          list = await getSmartCategoryEntries(activeCategory, cfg.showHidden, thresholdBytes);
+          list = await getSmartCategoryFolders(activeCategory, cfg.showHidden, thresholdBytes);
         } else {
           list = await listDirectory(volume, currentFolderId, cfg.showHidden);
         }
-        setRawEntries(list);
+        if (seq === browseSeqRef.current) {
+          setRawEntries(list);
+        }
       } finally {
-        setLoadingDir(false);
+        if (seq === browseSeqRef.current) {
+          setLoadingDir(false);
+        }
       }
     },
-    [searchQuery, activeCategory, volume, currentFolderId]
+    [searchQuery, activeCategory, activeCategoryFolder, volume, currentFolderId]
   );
 
   const refreshAll = useCallback(async () => {
@@ -209,7 +225,17 @@ export default function App() {
     if (!ready) return;
     refreshBrowseEntries(settings);
     setSelectedIds(new Set());
-  }, [ready, volume, currentFolderId, activeCategory, searchQuery, settings.showHidden, settings.largeFileThresholdMB, refreshBrowseEntries]);
+  }, [
+    ready,
+    volume,
+    currentFolderId,
+    activeCategory,
+    activeCategoryFolder,
+    searchQuery,
+    settings.showHidden,
+    settings.largeFileThresholdMB,
+    refreshBrowseEntries,
+  ]);
 
   const sortedEntries = useMemo(
     () => sortEntries(rawEntries, settings.sortField, settings.sortDirection),
@@ -228,7 +254,7 @@ export default function App() {
   const runProgressTask = async (
     label: string,
     work: (onProgress: (current: number, total: number) => void) => Promise<void>
-  ) => {
+  ): Promise<boolean> => {
     const id = `task_${Date.now()}`;
     setTask({ id, label, current: 0, total: 1, status: 'running' });
     try {
@@ -237,16 +263,25 @@ export default function App() {
       });
       setTask(null);
       await refreshAll();
+      return true;
     } catch (err) {
       setTask(null);
       notify(err instanceof Error ? err.message : 'Operation failed.');
+      return false;
     }
   };
 
   const handleOpenEntry = async (entry: FileEntry, contextList?: FileEntry[]) => {
     if (entry.isFolder) {
+      setRawEntries([]);
+      setLoadingDir(true);
+      if (activeCategory && activeCategory !== 'favorites' && activeTab === 'browse') {
+        setActiveCategoryFolder(entry.path);
+        return;
+      }
       setSearchQuery('');
       setActiveCategory(null);
+      setActiveCategoryFolder(null);
       setVolume(entry.volume);
       setBreadcrumbs((prev) => [...prev, { id: entry.id, name: entry.name }]);
       setActiveTab('browse');
@@ -342,30 +377,32 @@ export default function App() {
           defaultName: `${entry.name.replace(/\.[^.]+$/, '')}.zip`,
         });
         break;
-      case 'secure':
+      case 'secure': {
         if (!settings.securePinHash) {
           notify('Set up a Secure Folder PIN in Tools -> Secure Folder first.');
           setActiveTab('tools');
           setToolScreen('secure');
           return;
         }
-        await runProgressTask('Moving to Secure Folder...', async (onProgress) => {
+        const ok = await runProgressTask('Moving to Secure Folder...', async (onProgress) => {
           await moveToSecureFolder([entry.id], onProgress);
         });
-        notify(`Moved "${entry.name}" to Secure Folder.`);
+        if (ok) notify(`Moved "${entry.name}" to Secure Folder.`);
         break;
+      }
       case 'share':
         await handleShareOrDownload(entry);
         break;
       case 'properties':
         setPropertiesEntry(entry);
         break;
-      case 'delete':
-        await runProgressTask('Moving to Recycle Bin...', async (onProgress) => {
+      case 'delete': {
+        const ok = await runProgressTask('Moving to Recycle Bin...', async (onProgress) => {
           await moveToTrash([entry.id], onProgress);
         });
-        notify(`Moved "${entry.name}" to Recycle Bin.`);
+        if (ok) notify(`Moved "${entry.name}" to Recycle Bin.`);
         break;
+      }
     }
   };
 
@@ -402,28 +439,62 @@ export default function App() {
           setToolScreen('secure');
           return;
         }
-        await runProgressTask('Securing files...', async (onProgress) => {
-          await moveToSecureFolder(ids, onProgress);
+        let movedCount = 0;
+        const ok = await runProgressTask('Securing files...', async (onProgress) => {
+          movedCount = await moveToSecureFolder(ids, onProgress);
         });
         setSelectedIds(new Set());
-        notify('Moved selected files to Secure Folder.');
+        if (ok) notify(`Moved ${movedCount} item(s) to Secure Folder.`);
         break;
       }
-      case 'delete':
-        await runProgressTask('Moving to Recycle Bin...', async (onProgress) => {
+      case 'delete': {
+        const ok = await runProgressTask('Moving to Recycle Bin...', async (onProgress) => {
           await moveToTrash(ids, onProgress);
         });
         setSelectedIds(new Set());
-        notify(`Moved ${ids.length} items to Recycle Bin.`);
+        if (ok) notify(`Moved ${ids.length} items to Recycle Bin.`);
         break;
+      }
     }
   };
 
   const handleSwitchVolume = (v: StorageVolume) => {
+    setRawEntries([]);
+    setLoadingDir(true);
     setVolume(v);
     setActiveCategory(null);
+    setActiveCategoryFolder(null);
     setSearchQuery('');
     setBreadcrumbs([{ id: null, name: v === 'internal' ? 'Internal Storage' : 'SD Card' }]);
+  };
+
+  const handleBrowseBack = () => {
+    if (searchQuery.trim()) {
+      setRawEntries([]);
+      setLoadingDir(true);
+      setSearchQuery('');
+      return;
+    }
+    if (activeCategory) {
+      if (activeCategoryFolder) {
+        setRawEntries([]);
+        setLoadingDir(true);
+        setActiveCategoryFolder(null);
+        return;
+      }
+      setRawEntries([]);
+      setActiveCategory(null);
+      setActiveCategoryFolder(null);
+      setActiveTab('home');
+      return;
+    }
+    if (breadcrumbs.length > 1) {
+      setRawEntries([]);
+      setLoadingDir(true);
+      setBreadcrumbs((b) => b.slice(0, -1));
+      return;
+    }
+    setActiveTab('home');
   };
 
   const browseMode: 'directory' | 'category' | 'search' = searchQuery.trim()
@@ -434,7 +505,6 @@ export default function App() {
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'home', label: 'Home', icon: <Home className="w-5 h-5" /> },
-    { id: 'browse', label: 'Browse', icon: <FolderKanban className="w-5 h-5" /> },
     { id: 'tools', label: 'Tools', icon: <Wrench className="w-5 h-5" /> },
     { id: 'settings', label: 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
   ];
@@ -460,9 +530,7 @@ export default function App() {
       <aside className="hidden md:flex md:flex-col md:w-20 lg:w-60 shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#161B22] p-3 lg:p-4 justify-between sticky top-0 h-screen">
         <div className="space-y-6">
           <div className="px-2 py-1.5 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-display font-bold text-base shrink-0">
-              F
-            </div>
+            <FolioLogoSvg className="w-9 h-9 shrink-0" />
             <span className="hidden lg:block font-display font-bold text-base tracking-tight whitespace-nowrap">
               Folio Files
             </span>
@@ -470,7 +538,8 @@ export default function App() {
 
           <nav className="space-y-1.5" aria-label="Primary navigation">
             {navItems.map((item) => {
-              const active = activeTab === item.id;
+              const active =
+                activeTab === item.id || (item.id === 'home' && activeTab === 'browse');
               return (
                 <button
                   key={item.id}
@@ -505,10 +574,22 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0 pb-20 md:pb-8">
         {/* Top App Bar */}
         <header className="sticky top-0 z-30 h-14 px-4 md:px-8 bg-[#F6F8FC]/90 dark:bg-[#0D1117]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="md:hidden font-display font-bold text-base tracking-tight whitespace-nowrap">
-              Folio Files
-            </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {activeTab === 'browse' && (
+              <button
+                onClick={handleBrowseBack}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                aria-label="Back"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <div className="md:hidden flex items-center gap-2.5 min-w-0">
+              <FolioLogoSvg className="w-7 h-7 shrink-0" />
+              <span className="font-display font-bold text-base tracking-tight whitespace-nowrap">
+                Folio Files
+              </span>
+            </div>
             <span className="hidden md:inline font-display font-semibold text-base text-slate-900 dark:text-slate-100 whitespace-nowrap">
               {pageTitle}
             </span>
@@ -530,11 +611,13 @@ export default function App() {
             <HomeView
               breakdown={breakdown}
               categoryStats={categoryStats}
-              recentFiles={recentFiles}
               settings={settings}
               onOpenCategory={(cat) => {
+                setRawEntries([]);
+                setLoadingDir(true);
                 setSearchQuery('');
                 setActiveCategory(cat);
+                setActiveCategoryFolder(null);
                 setActiveTab('browse');
               }}
               onOpenVolume={(vol) => {
@@ -545,9 +628,8 @@ export default function App() {
                 setActiveTab('tools');
                 setToolScreen('analyzer');
               }}
-              onOpenFile={(entry) => handleOpenEntry(entry, recentFiles)}
               onOpenSearch={() => {
-                setActiveCategory(null);
+                handleSwitchVolume('internal');
                 setActiveTab('browse');
               }}
             />
@@ -555,6 +637,7 @@ export default function App() {
             <BrowseView
               mode={browseMode}
               activeCategory={activeCategory}
+              activeCategoryFolder={activeCategoryFolder}
               volume={volume}
               breadcrumbs={breadcrumbs}
               entries={sortedEntries}
@@ -562,10 +645,22 @@ export default function App() {
               searchQuery={searchQuery}
               settings={settings}
               selectedIds={selectedIds}
-              onSearchChange={setSearchQuery}
-              onClearCategory={() => setActiveCategory(null)}
+              onSearchChange={(q) => {
+                setRawEntries([]);
+                setLoadingDir(true);
+                setSearchQuery(q);
+              }}
+              onSelectCategoryFolder={(folderPath) => {
+                setRawEntries([]);
+                setLoadingDir(true);
+                setActiveCategoryFolder(folderPath);
+              }}
               onSwitchVolume={handleSwitchVolume}
-              onNavigateBreadcrumb={(idx) => setBreadcrumbs((b) => b.slice(0, idx + 1))}
+              onNavigateBreadcrumb={(idx) => {
+                setRawEntries([]);
+                setLoadingDir(true);
+                setBreadcrumbs((b) => b.slice(0, idx + 1));
+              }}
               onOpenEntry={(entry) => handleOpenEntry(entry, sortedEntries)}
               onToggleSelect={(id) =>
                 setSelectedIds((prev) => {
@@ -601,7 +696,6 @@ export default function App() {
               onNavigateScreen={setToolScreen}
               breakdown={breakdown}
               favorites={favoriteFiles}
-              recents={recentFiles}
               settings={settings}
               onUpdateSettings={updateSettings}
               onOpenFile={(entry) => handleOpenEntry(entry)}
@@ -623,10 +717,10 @@ export default function App() {
       {/* Mobile Fixed Bottom Navigation (Material 3) */}
       <nav
         aria-label="Bottom navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 pb-safe bg-white/95 dark:bg-[#161B22]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 pb-safe bg-white/95 dark:bg-[#161B22]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 items-center"
       >
         {navItems.map((item) => {
-          const active = activeTab === item.id;
+          const active = activeTab === item.id || (item.id === 'home' && activeTab === 'browse');
           return (
             <button
               key={item.id}

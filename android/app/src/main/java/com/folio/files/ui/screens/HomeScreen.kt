@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -21,15 +20,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.data.db.FavoriteEntity
-import com.folio.files.data.db.RecentHistoryEntity
 import com.folio.files.data.repository.CategoryStat
-import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.data.repository.SmartCategory
 import com.folio.files.data.repository.StorageBreakdownSummary
 import com.folio.files.data.repository.StorageVolumeInfo
 import com.folio.files.ui.components.*
 import com.folio.files.ui.formatBytes
-import com.folio.files.ui.formatTimestamp
 import java.io.File
 
 private data class CategoryTile(
@@ -56,14 +52,12 @@ fun HomeScreen(
     volumes: List<StorageVolumeInfo>,
     breakdown: StorageBreakdownSummary?,
     favorites: List<FavoriteEntity>,
-    recents: List<RecentHistoryEntity>,
     hasStoragePermission: Boolean,
     onRequestPermission: () -> Unit,
     onOpenVolume: (Int) -> Unit,
     onOpenCategory: (SmartCategory) -> Unit,
     onOpenAnalyzer: () -> Unit,
-    onOpenSearch: () -> Unit,
-    onOpenRecent: (DeviceFileItem) -> Unit
+    onOpenSearch: () -> Unit
 ) {
     val primaryVol = volumes.firstOrNull()
     val usedBytes = primaryVol?.let { (it.totalBytes - it.freeBytes).coerceAtLeast(0L) } ?: 0L
@@ -172,7 +166,6 @@ fun HomeScreen(
                     }
                 }
 
-                // Removable SD Card row if present
                 if (volumes.size > 1) {
                     val sd = volumes[1]
                     val sdUsed = (sd.totalBytes - sd.freeBytes).coerceAtLeast(0L)
@@ -201,7 +194,6 @@ fun HomeScreen(
                     }
                 }
 
-                // 3-column squircle category tiles with live size & count subtitles
                 SMART_CATEGORY_TILES.chunked(3).forEach { rowTiles ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -236,7 +228,6 @@ fun HomeScreen(
             }
         }
 
-        // Device Storage Breakdown Segmented Bar matching Web UI
         if (breakdown != null) {
             item {
                 val indexedBytes = breakdown.categories.sumOf { it.bytes }.coerceAtLeast(1L)
@@ -286,86 +277,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        Icons.Outlined.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text("Recently Accessed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                }
-                Text(
-                    "View all",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { onOpenCategory(SmartCategory.RECENT) }
-                )
-            }
-        }
-
-        if (recents.isEmpty()) {
-            item {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "No recently accessed files yet. Files you open will appear here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        } else {
-            items(recents.take(8)) { recent ->
-                val item = DeviceFileItem(
-                    path = recent.path,
-                    name = recent.name,
-                    isDirectory = File(recent.path).isDirectory,
-                    sizeBytes = recent.sizeBytes,
-                    modifiedAt = recent.accessedAt,
-                    mimeType = recent.mimeType,
-                    isHidden = recent.name.startsWith(".")
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        if (File(recent.path).exists()) onOpenRecent(item)
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    ListItem(
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        headlineContent = { Text(recent.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium) },
-                        supportingContent = {
-                            Text("${formatBytes(recent.sizeBytes)} · ${formatTimestamp(recent.accessedAt)}")
-                        },
-                        leadingContent = { PremiumFileIcon(item = item, size = 44.dp) }
-                    )
                 }
             }
         }

@@ -9,6 +9,18 @@ interface FileIconProps {
   thumbnailUrl?: string;
 }
 
+export const FolioLogoSvg: React.FC<{ className?: string }> = ({ className = 'w-8 h-8' }) => (
+  <svg viewBox="0 0 40 40" className={className} fill="none" aria-hidden="true">
+    <rect width="40" height="40" rx="11" fill="#2563EB" />
+    <path
+      d="M9 11.5C9 10.67 9.67 10 10.5 10H17.6L20.4 13H29.5C30.33 13 31 13.67 31 14.5V28.5C31 29.33 30.33 30 29.5 30H10.5C9.67 30 9 29.33 9 28.5V11.5Z"
+      fill="#FFFFFF"
+    />
+    <rect x="13" y="17.5" width="14" height="2.8" rx="1.4" fill="#93C5FD" />
+    <rect x="13" y="22.5" width="10" height="2.8" rx="1.4" fill="#3B82F6" />
+  </svg>
+);
+
 export const ManilaFolderSvg: React.FC<{
   badge?: 'downloads' | 'camera' | 'music' | 'docs' | 'archives' | 'hidden';
   className?: string;
@@ -305,7 +317,7 @@ export const FileIcon: React.FC<FileIconProps> = ({
       ? 'w-14 h-14 rounded-2xl'
       : 'w-11 h-11 rounded-2xl';
 
-  if (kind === 'image' && thumbnailUrl) {
+  if ((kind === 'image' || kind === 'video') && thumbnailUrl) {
     return (
       <div
         className={`${boxSize} overflow-hidden bg-slate-200 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 shrink-0`}

@@ -1,6 +1,7 @@
 package com.folio.files.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -42,6 +43,7 @@ import com.folio.files.ui.formatTimestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 @Composable
@@ -64,6 +66,8 @@ fun ViewerHost(
     }
 }
 
+private data class ImageDimensions(val width: Int, val height: Int)
+
 @Composable
 private fun ImageGalleryDialog(
     items: List<DeviceFileItem>,
@@ -73,6 +77,21 @@ private fun ImageGalleryDialog(
 ) {
     val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
     val current = items.getOrNull(pagerState.currentPage)
+    var showDetails by remember { mutableStateOf(false) }
+
+    val dimensions by produceState<ImageDimensions?>(initialValue = null, key1 = current?.path) {
+        value = current?.let { item ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(item.path, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        ImageDimensions(opts.outWidth, opts.outHeight)
+                    } else null
+                }.getOrNull()
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -128,7 +147,7 @@ private fun ImageGalleryDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .background(Color.Black.copy(alpha = 0.65f))
                     .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -144,20 +163,52 @@ private fun ImageGalleryDialog(
                         maxLines = 1
                     )
                     if (current != null) {
+                        val resPart = dimensions?.let { "${it.width}×${it.height} · " } ?: ""
+                        val ext = File(current.path).extension.uppercase(Locale.US)
+                        val fmtPart = if (ext.isNotEmpty()) "$ext · " else ""
                         Text(
-                            text = "${pagerState.currentPage + 1}/${items.size} · ${formatBytes(current.sizeBytes)}",
-                            color = Color.White.copy(alpha = 0.75f),
-                            style = MaterialTheme.typography.bodySmall
+                            text = "${pagerState.currentPage + 1}/${items.size} · $resPart$fmtPart${formatBytes(current.sizeBytes)}",
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1
                         )
                     }
                 }
                 if (current != null) {
+                    IconButton(onClick = { showDetails = true }) {
+                        Icon(Icons.Outlined.Info, contentDescription = "Details", tint = Color.White)
+                    }
                     IconButton(onClick = { onShare(current) }) {
                         Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White)
                     }
                 }
             }
         }
+    }
+
+    if (showDetails && current != null) {
+        val ext = File(current.path).extension.uppercase(Locale.US).ifBlank { current.mimeType }
+        val resText = dimensions?.let {
+            val mp = (it.width.toDouble() * it.height.toDouble()) / 1_000_000.0
+            "${it.width} × ${it.height} px (${String.format(Locale.US, "%.1f", mp)} MP)"
+        } ?: "Unknown"
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text("Image Details") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Name: ${current.name}", style = MaterialTheme.typography.bodySmall)
+                    Text("Resolution: $resText", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Text("Size: ${formatBytes(current.sizeBytes)} (${current.sizeBytes} bytes)", style = MaterialTheme.typography.bodySmall)
+                    Text("Format: $ext (${current.mimeType})", style = MaterialTheme.typography.bodySmall)
+                    Text("Modified: ${formatTimestamp(current.modifiedAt)}", style = MaterialTheme.typography.bodySmall)
+                    Text("Location: ${current.path}", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDetails = false }) { Text("Close") }
+            }
+        )
     }
 }
 

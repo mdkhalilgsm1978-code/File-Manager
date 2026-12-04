@@ -1,32 +1,28 @@
 import React from 'react';
-import { Clock, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import {
   AppSettings,
-  FileEntry,
   SmartCategoryId,
   StorageBreakdown,
   StorageVolume,
 } from '../../types/files';
 import { CategoryStat } from '../../services/storageDb';
 import {
-  FileIcon,
   MainStorageDriveSvg,
   ManilaFolderSvg,
   SdCardDriveSvg,
   SquircleGlyph,
   StoragePieSvg,
 } from '../FileIcon';
-import { formatBytes, formatDate } from '../../utils/formatters';
+import { formatBytes } from '../../utils/formatters';
 
 interface HomeViewProps {
   breakdown: StorageBreakdown | null;
   categoryStats: Record<SmartCategoryId, CategoryStat>;
-  recentFiles: FileEntry[];
   settings: AppSettings;
   onOpenCategory: (category: SmartCategoryId) => void;
   onOpenVolume: (volume: StorageVolume) => void;
   onOpenAnalyzer: () => void;
-  onOpenFile: (entry: FileEntry) => void;
   onOpenSearch: () => void;
 }
 
@@ -58,12 +54,10 @@ const CATEGORY_TILES: {
 export const HomeView: React.FC<HomeViewProps> = ({
   breakdown,
   categoryStats,
-  recentFiles,
   settings,
   onOpenCategory,
   onOpenVolume,
   onOpenAnalyzer,
-  onOpenFile,
   onOpenSearch,
 }) => {
   const internalPct = breakdown
@@ -214,55 +208,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   );
                 })}
             </div>
-          </div>
-        )}
-      </section>
-
-      {/* Recently Accessed */}
-      <section aria-labelledby="recent-heading" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2
-            id="recent-heading"
-            className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2"
-          >
-            <Clock className="w-4 h-4 text-slate-400" />
-            Recently Accessed
-          </h2>
-          <button
-            onClick={() => onOpenCategory('recent')}
-            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
-          >
-            View all
-          </button>
-        </div>
-
-        {recentFiles.length === 0 ? (
-          <div className="p-8 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 text-center text-sm text-slate-500 dark:text-slate-400">
-            No recently accessed files yet.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {recentFiles.slice(0, 6).map((file) => (
-              <button
-                key={file.id}
-                onClick={() => onOpenFile(file)}
-                className="flex items-center gap-3 p-3.5 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-left transition-colors"
-              >
-                <FileIcon
-                  kind={file.kind}
-                  extension={file.extension}
-                  folderName={file.isFolder ? file.name : undefined}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                    {file.name}
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                    {formatBytes(file.size)} · {formatDate(file.accessedAt ?? file.modifiedAt)}
-                  </p>
-                </div>
-              </button>
-            ))}
           </div>
         )}
       </section>

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  Clock,
   Fingerprint,
   FolderOpen,
   Heart,
@@ -41,7 +40,6 @@ interface ToolsViewProps {
   onNavigateScreen: (screen: ToolScreen) => void;
   breakdown: StorageBreakdown | null;
   favorites: FileEntry[];
-  recents: FileEntry[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onOpenFile: (entry: FileEntry) => void;
@@ -54,7 +52,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   onNavigateScreen,
   breakdown,
   favorites,
-  recents,
   settings,
   onUpdateSettings,
   onOpenFile,
@@ -76,12 +73,31 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [mountError, setMountError] = useState('');
 
   useEffect(() => {
+    if (screen !== 'secure') {
+      setVaultUnlocked(false);
+      setPinInput('');
+      setConfirmPinInput('');
+      setPinError('');
+    }
     if (screen === 'trash') {
       listTrashEntries().then(setTrashItems);
     } else if (screen === 'secure' && vaultUnlocked) {
       listSecureEntries().then(setSecureItems);
     }
   }, [screen, vaultUnlocked]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        setVaultUnlocked(false);
+        setPinInput('');
+        setConfirmPinInput('');
+        setPinError('');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   const handleSetupPin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,11 +110,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       setPinError('PIN entries do not match.');
       return;
     }
-    const salt = generateSalt();
-    const hash = await hashPin(pinInput, salt);
-    await onUpdateSettings({ securePinHash: hash, securePinSalt: salt });
+    const enteredPin = pinInput;
     setPinInput('');
     setConfirmPinInput('');
+    const salt = generateSalt();
+    const hash = await hashPin(enteredPin, salt);
+    await onUpdateSettings({ securePinHash: hash, securePinSalt: salt });
     setVaultUnlocked(true);
     onNotify('Secure Folder PIN configured.');
   };
@@ -107,9 +124,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     e.preventDefault();
     setPinError('');
     if (!settings.securePinHash || !settings.securePinSalt) return;
-    const candidate = await hashPin(pinInput, settings.securePinSalt);
+    const enteredPin = pinInput;
+    setPinInput('');
+    const candidate = await hashPin(enteredPin, settings.securePinSalt);
     if (candidate === settings.securePinHash) {
-      setPinInput('');
       setVaultUnlocked(true);
     } else {
       setPinError('Incorrect PIN. Please try again.');
@@ -118,6 +136,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
   const handleBiometricUnlock = async () => {
     setPinError('');
+    setPinInput('');
     if (!window.PublicKeyCredential) {
       setPinError('Biometric WebAuthn is unavailable in this browser.');
       return;
@@ -187,7 +206,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const renderSubheader = (title: string, subtitle?: string) => (
     <div className="flex items-center gap-3 pb-2">
       <button
-        onClick={() => onNavigateScreen('hub')}
+        onClick={() => {
+          setVaultUnlocked(false);
+          setPinInput('');
+          setConfirmPinInput('');
+          setPinError('');
+          onNavigateScreen('hub');
+        }}
         className="min-h-[40px] min-w-[40px] rounded-xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800"
         aria-label="Back to Tools"
       >
@@ -402,7 +427,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           )}
           {vaultUnlocked && (
             <button
-              onClick={() => setVaultUnlocked(false)}
+              onClick={() => {
+                setPinInput('');
+                setConfirmPinInput('');
+                setPinError('');
+                setVaultUnlocked(false);
+              }}
               className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium flex items-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5" />
@@ -517,16 +547,27 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
               >
                 <button
-                  onClick={() => onOpenFile(item)}
+                  onClick={() => {
+                    if (item.isFolder) {
+                      onNotify(`Move "${item.name}" out of Secure Folder to browse its files.`);
+                    } else {
+                      onOpenFile(item);
+                    }
+                  }}
                   className="flex items-center gap-3 min-w-0 flex-1 text-left"
                 >
-                  <FileIcon kind={item.kind} extension={item.extension} size="sm" />
+                  <FileIcon
+                    kind={item.kind}
+                    extension={item.extension}
+                    folderName={item.isFolder ? item.name : undefined}
+                    size="sm"
+                  />
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                       {item.name}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      {formatBytes(item.size)} · {formatDate(item.modifiedAt)}
+                      {item.isFolder ? 'Folder' : formatBytes(item.size)} · {formatDate(item.modifiedAt)}
                     </p>
                   </div>
                 </button>
@@ -562,19 +603,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     );
   }
 
-  if (screen === 'favorites' || screen === 'recents') {
-    const items = screen === 'favorites' ? favorites : recents;
-    const title = screen === 'favorites' ? 'Favorites & Bookmarks' : 'Recent Files History';
+  if (screen === 'favorites') {
     return (
       <div className="space-y-4">
-        {renderSubheader(title)}
-        {items.length === 0 ? (
+        {renderSubheader('Favorites & Bookmarks')}
+        {favorites.length === 0 ? (
           <div className="py-16 text-center rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 text-sm text-slate-500">
             No items yet.
           </div>
         ) : (
           <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-            {items.map((item) => (
+            {favorites.map((item) => (
               <button
                 key={item.id}
                 onClick={() => onOpenFile(item)}
@@ -716,14 +755,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       metric: `${favorites.length} items`,
       icon: <Heart className="w-5 h-5" />,
       tint: 'bg-amber-50 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400',
-    },
-    {
-      id: 'recents' as ToolScreen,
-      title: 'Recent Files History',
-      desc: 'Chronological log of recently opened and edited files',
-      metric: `${recents.length} files`,
-      icon: <Clock className="w-5 h-5" />,
-      tint: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/70 dark:text-emerald-400',
     },
     {
       id: 'mounted' as ToolScreen,
