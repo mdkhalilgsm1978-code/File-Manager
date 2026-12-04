@@ -1,0 +1,2 @@
+-keep class com.folio.files.data.db.** { *; }
+-dontwarn com.folio.files.**
