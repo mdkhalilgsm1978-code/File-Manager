@@ -1,21 +1,5 @@
 import React from 'react';
-import {
-  Clock,
-  Download,
-  FileArchive,
-  FileText,
-  Film,
-  Flame,
-  HardDrive,
-  Heart,
-  Image as ImageIcon,
-  Music,
-  Package,
-  Database,
-  PieChart,
-  Search,
-  Sparkles,
-} from 'lucide-react';
+import { Clock, Search } from 'lucide-react';
 import {
   AppSettings,
   FileEntry,
@@ -23,12 +7,20 @@ import {
   StorageBreakdown,
   StorageVolume,
 } from '../../types/files';
-import { FileIcon } from '../FileIcon';
+import { CategoryStat } from '../../services/storageDb';
+import {
+  FileIcon,
+  MainStorageDriveSvg,
+  ManilaFolderSvg,
+  SdCardDriveSvg,
+  SquircleGlyph,
+  StoragePieSvg,
+} from '../FileIcon';
 import { formatBytes, formatDate } from '../../utils/formatters';
 
 interface HomeViewProps {
   breakdown: StorageBreakdown | null;
-  categoryCounts: Record<SmartCategoryId, number>;
+  categoryStats: Record<SmartCategoryId, CategoryStat>;
   recentFiles: FileEntry[];
   settings: AppSettings;
   onOpenCategory: (category: SmartCategoryId) => void;
@@ -38,77 +30,34 @@ interface HomeViewProps {
   onOpenSearch: () => void;
 }
 
-const CATEGORIES: {
+const CATEGORY_TILES: {
   id: SmartCategoryId;
   label: string;
-  icon: React.ReactNode;
-  tint: string;
+  variant:
+    | 'images'
+    | 'audio'
+    | 'videos'
+    | 'documents'
+    | 'apk'
+    | 'recent'
+    | 'archives'
+    | 'large'
+    | 'favorites';
 }[] = [
-  {
-    id: 'images',
-    label: 'Images',
-    icon: <ImageIcon className="w-5 h-5" />,
-    tint: 'bg-sky-50 text-sky-600 dark:bg-sky-950/70 dark:text-sky-400',
-  },
-  {
-    id: 'videos',
-    label: 'Videos',
-    icon: <Film className="w-5 h-5" />,
-    tint: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/70 dark:text-indigo-400',
-  },
-  {
-    id: 'audio',
-    label: 'Audio & Music',
-    icon: <Music className="w-5 h-5" />,
-    tint: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/70 dark:text-emerald-400',
-  },
-  {
-    id: 'documents',
-    label: 'Documents',
-    icon: <FileText className="w-5 h-5" />,
-    tint: 'bg-amber-50 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400',
-  },
-  {
-    id: 'downloads',
-    label: 'Downloads',
-    icon: <Download className="w-5 h-5" />,
-    tint: 'bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400',
-  },
-  {
-    id: 'apk',
-    label: 'APK Files',
-    icon: <Package className="w-5 h-5" />,
-    tint: 'bg-teal-50 text-teal-600 dark:bg-teal-950/70 dark:text-teal-400',
-  },
-  {
-    id: 'archives',
-    label: 'ZIP & Archives',
-    icon: <FileArchive className="w-5 h-5" />,
-    tint: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/70 dark:text-cyan-400',
-  },
-  {
-    id: 'recent',
-    label: 'Recently Added',
-    icon: <Sparkles className="w-5 h-5" />,
-    tint: 'bg-violet-50 text-violet-600 dark:bg-violet-950/70 dark:text-violet-400',
-  },
-  {
-    id: 'large',
-    label: 'Large Files',
-    icon: <Flame className="w-5 h-5" />,
-    tint: 'bg-orange-50 text-orange-600 dark:bg-orange-950/70 dark:text-orange-400',
-  },
-  {
-    id: 'favorites',
-    label: 'Favorites',
-    icon: <Heart className="w-5 h-5" />,
-    tint: 'bg-rose-50 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400',
-  },
+  { id: 'images', label: 'Images', variant: 'images' },
+  { id: 'audio', label: 'Audio', variant: 'audio' },
+  { id: 'videos', label: 'Videos', variant: 'videos' },
+  { id: 'documents', label: 'Documents', variant: 'documents' },
+  { id: 'apk', label: 'Apps', variant: 'apk' },
+  { id: 'recent', label: 'New files', variant: 'recent' },
+  { id: 'archives', label: 'Archives', variant: 'archives' },
+  { id: 'large', label: 'Large files', variant: 'large' },
+  { id: 'favorites', label: 'Favorites', variant: 'favorites' },
 ];
 
 export const HomeView: React.FC<HomeViewProps> = ({
   breakdown,
-  categoryCounts,
+  categoryStats,
   recentFiles,
   settings,
   onOpenCategory,
@@ -118,11 +67,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenSearch,
 }) => {
   const internalPct = breakdown
-    ? Math.min(100, Math.max(2, (breakdown.internalUsedBytes / breakdown.internalCapacityBytes) * 100))
+    ? Math.min(100, Math.max(0.1, (breakdown.internalUsedBytes / breakdown.internalCapacityBytes) * 100))
     : 0;
   const sdPct = breakdown
-    ? Math.min(100, Math.max(1, (breakdown.sdCardUsedBytes / breakdown.sdCardCapacityBytes) * 100))
+    ? Math.min(100, Math.max(0, (breakdown.sdCardUsedBytes / breakdown.sdCardCapacityBytes) * 100))
     : 0;
+
+  const dlStat = categoryStats.downloads || { count: 0, bytes: 0 };
 
   return (
     <div className="space-y-7">
@@ -135,157 +86,136 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <span className="truncate">Search files, extensions, or folders...</span>
       </button>
 
-      {/* Storage Usage Cards */}
-      <section aria-labelledby="storage-heading" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2
-            id="storage-heading"
-            className="text-base font-semibold text-slate-900 dark:text-slate-100"
+      {/* Primary Icon Tile Grid (Reference Layout: 3-column mobile, expanding cleanly on desktop) */}
+      <section aria-label="Storage and categories" className="space-y-5">
+        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-x-3 gap-y-5">
+          {/* Main Storage */}
+          <button
+            onClick={() => onOpenVolume('internal')}
+            className="group flex flex-col items-center text-center p-2.5 rounded-2xl hover:bg-white dark:hover:bg-[#161B22] transition-colors active:scale-[0.98]"
           >
-            Storage Volumes
-          </h2>
+            <div className="w-14 h-14 flex items-center justify-center">
+              <MainStorageDriveSvg className="w-13 h-13" />
+            </div>
+            <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100 truncate w-full">
+              Main storage
+            </span>
+            <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate w-full">
+              {breakdown
+                ? `${formatBytes(breakdown.internalUsedBytes)} / ${formatBytes(
+                    breakdown.internalCapacityBytes,
+                    0
+                  )}`
+                : '--'}
+            </span>
+          </button>
+
+          {/* Downloads (Manila folder with blue circular download badge) */}
+          <button
+            onClick={() => onOpenCategory('downloads')}
+            className="group flex flex-col items-center text-center p-2.5 rounded-2xl hover:bg-white dark:hover:bg-[#161B22] transition-colors active:scale-[0.98]"
+          >
+            <div className="w-14 h-14 flex items-center justify-center">
+              <ManilaFolderSvg badge="downloads" className="w-14 h-14" />
+            </div>
+            <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100 truncate w-full">
+              Downloads
+            </span>
+            <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate w-full">
+              {formatBytes(dlStat.bytes)} ({dlStat.count})
+            </span>
+          </button>
+
+          {/* Storage Analysis */}
           <button
             onClick={onOpenAnalyzer}
-            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1.5"
+            className="group flex flex-col items-center text-center p-2.5 rounded-2xl hover:bg-white dark:hover:bg-[#161B22] transition-colors active:scale-[0.98]"
           >
-            <PieChart className="w-3.5 h-3.5" />
-            Analyze Storage
+            <div className="w-14 h-14 flex items-center justify-center">
+              <StoragePieSvg className="w-13 h-13" />
+            </div>
+            <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100 truncate w-full">
+              Storage Analysis
+            </span>
+            <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate w-full">
+              {breakdown ? `${internalPct.toFixed(1)}% used` : '--'}
+            </span>
           </button>
+
+          {/* SD Card (when enabled) */}
+          {settings.sdCardEnabled && (
+            <button
+              onClick={() => onOpenVolume('sdcard')}
+              className="group flex flex-col items-center text-center p-2.5 rounded-2xl hover:bg-white dark:hover:bg-[#161B22] transition-colors active:scale-[0.98]"
+            >
+              <div className="w-14 h-14 flex items-center justify-center">
+                <SdCardDriveSvg className="w-13 h-13" />
+              </div>
+              <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100 truncate w-full">
+                SD Card
+              </span>
+              <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate w-full">
+                {breakdown
+                  ? `${formatBytes(breakdown.sdCardUsedBytes)} (${sdPct.toFixed(1)}%)`
+                  : '--'}
+              </span>
+            </button>
+          )}
+
+          {/* Smart File Type Categories */}
+          {CATEGORY_TILES.map((tile) => {
+            const stat = categoryStats[tile.id] || { count: 0, bytes: 0 };
+            return (
+              <button
+                key={tile.id}
+                onClick={() => onOpenCategory(tile.id)}
+                className="group flex flex-col items-center text-center p-2.5 rounded-2xl hover:bg-white dark:hover:bg-[#161B22] transition-colors active:scale-[0.98]"
+              >
+                <SquircleGlyph variant={tile.variant} size="lg" />
+                <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100 truncate w-full">
+                  {tile.label}
+                </span>
+                <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate w-full">
+                  {formatBytes(stat.bytes)} ({stat.count})
+                </span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className={`grid grid-cols-1 ${settings.sdCardEnabled ? 'lg:grid-cols-2' : ''} gap-4`}>
-          {/* Internal Storage */}
-          <div
-            onClick={() => onOpenVolume('internal')}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => e.key === 'Enter' && onOpenVolume('internal')}
-            className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-blue-400/60 dark:hover:border-blue-500/50 transition-colors cursor-pointer space-y-4"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400 flex items-center justify-center">
-                  <HardDrive className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Internal Storage
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                    {breakdown
-                      ? `${formatBytes(breakdown.internalUsedBytes)} used of ${formatBytes(
-                          breakdown.internalCapacityBytes
-                        )}`
-                      : 'Calculating...'}
-                  </p>
-                </div>
-              </div>
-              <span className="text-xs font-mono-tabular font-medium text-blue-600 dark:text-blue-400">
-                {breakdown ? `${internalPct.toFixed(1)}%` : '--'}
+        {/* Clean Storage Progress Indicator Bar */}
+        {breakdown && (
+          <div className="p-4 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                Device Storage Breakdown
               </span>
+              <button
+                onClick={onOpenAnalyzer}
+                className="font-medium text-blue-600 dark:text-blue-400 hover:underline font-mono-tabular"
+              >
+                {formatBytes(breakdown.totalUsedBytes)} indexed
+              </button>
             </div>
-
             <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
-              {breakdown ? (
-                breakdown.categories
-                  .filter((c) => c.bytes > 0 && c.id !== 'secure')
-                  .map((cat) => {
-                    const widthPct = Math.max(
-                      1.5,
-                      (cat.bytes / Math.max(1, breakdown.internalUsedBytes)) * internalPct
-                    );
-                    return (
-                      <div
-                        key={cat.id}
-                        className={`${cat.colorClass} h-full`}
-                        style={{ width: `${widthPct}%` }}
-                      />
-                    );
-                  })
-              ) : (
-                <div className="h-full bg-blue-600 w-1/4" />
-              )}
+              {breakdown.categories
+                .filter((c) => c.bytes > 0 && c.id !== 'secure')
+                .map((cat) => {
+                  const pct = Math.max(
+                    2,
+                    (cat.bytes / Math.max(1, breakdown.totalUsedBytes)) * 100
+                  );
+                  return (
+                    <div
+                      key={cat.id}
+                      className={`${cat.colorClass} h-full`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  );
+                })}
             </div>
           </div>
-
-          {/* SD Card */}
-          {settings.sdCardEnabled && (
-            <div
-              onClick={() => onOpenVolume('sdcard')}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => e.key === 'Enter' && onOpenVolume('sdcard')}
-              className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-teal-400/60 dark:hover:border-teal-500/50 transition-colors cursor-pointer space-y-4"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-600 dark:bg-teal-950/70 dark:text-teal-400 flex items-center justify-center">
-                    <Database className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      External SD Card
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                      {breakdown
-                        ? `${formatBytes(breakdown.sdCardUsedBytes)} used of ${formatBytes(
-                            breakdown.sdCardCapacityBytes
-                          )}`
-                        : 'Calculating...'}
-                    </p>
-                  </div>
-                </div>
-                <span className="text-xs font-mono-tabular font-medium text-teal-600 dark:text-teal-400">
-                  {breakdown ? `${sdPct.toFixed(1)}%` : '--'}
-                </span>
-              </div>
-
-              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-teal-600 rounded-full transition-all"
-                  style={{ width: `${sdPct}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Smart Categories */}
-      <section aria-labelledby="categories-heading" className="space-y-3">
-        <div className="flex items-baseline justify-between">
-          <h2
-            id="categories-heading"
-            className="text-base font-semibold text-slate-900 dark:text-slate-100"
-          >
-            Categories
-          </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Large files &ge; {settings.largeFileThresholdMB} MB
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => onOpenCategory(cat.id)}
-              className="p-4 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-3 min-h-[104px]"
-            >
-              <div className={`w-10 h-10 rounded-xl ${cat.tint} flex items-center justify-center`}>
-                {cat.icon}
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  {cat.label}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular mt-0.5">
-                  {categoryCounts[cat.id] ?? 0} {categoryCounts[cat.id] === 1 ? 'item' : 'items'}
-                </p>
-              </div>
-            </button>
-          ))}
-        </div>
+        )}
       </section>
 
       {/* Recently Accessed */}
@@ -318,7 +248,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onClick={() => onOpenFile(file)}
                 className="flex items-center gap-3 p-3.5 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-left transition-colors"
               >
-                <FileIcon kind={file.kind} extension={file.extension} />
+                <FileIcon
+                  kind={file.kind}
+                  extension={file.extension}
+                  folderName={file.isFolder ? file.name : undefined}
+                />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                     {file.name}

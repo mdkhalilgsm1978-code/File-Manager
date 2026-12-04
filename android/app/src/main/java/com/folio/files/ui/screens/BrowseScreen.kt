@@ -27,6 +27,7 @@ import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.data.repository.SmartCategory
 import com.folio.files.data.repository.StorageVolumeInfo
 import com.folio.files.ui.FileManagerUiState
+import com.folio.files.ui.components.PremiumFileIcon
 import com.folio.files.ui.formatBytes
 import com.folio.files.ui.formatTimestamp
 import java.io.File
@@ -337,12 +338,7 @@ private fun GridFileCard(
                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))
                 )
             } else {
-                Icon(
-                    if (item.isDirectory) Icons.Outlined.Folder else Icons.Outlined.Description,
-                    contentDescription = null,
-                    modifier = Modifier.size(44.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
+                PremiumFileIcon(item = item, size = 56.dp)
             }
             Text(
                 item.name,
@@ -395,11 +391,7 @@ private fun ListFileRow(
                     modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp))
                 )
             } else {
-                Icon(
-                    if (item.isDirectory) Icons.Outlined.Folder else Icons.Outlined.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
+                PremiumFileIcon(item = item, size = 44.dp)
             }
         },
         headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },

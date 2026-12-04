@@ -69,6 +69,7 @@ const ThumbnailLoader: React.FC<{ entry: FileEntry; size?: 'sm' | 'md' | 'lg' }>
     <FileIcon
       kind={entry.kind}
       extension={entry.extension}
+      folderName={entry.isFolder ? entry.name : undefined}
       size={size}
       thumbnailUrl={thumbUrl || undefined}
     />

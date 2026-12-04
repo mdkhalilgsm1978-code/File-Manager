@@ -21,6 +21,7 @@ import {
   ViewMode,
 } from './types/files';
 import {
+  CategoryStat,
   copyEntries,
   createFolder,
   createOrUpdateTextFile,
@@ -29,7 +30,7 @@ import {
   ensureSeeded,
   extractZipArchive,
   getBlob,
-  getCategoryCounts,
+  getCategoryStats,
   getRecentlyAccessedFiles,
   getSettings,
   getSmartCategoryEntries,
@@ -94,17 +95,17 @@ export default function App() {
 
   // Home & Tools summary state
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
-  const [categoryCounts, setCategoryCounts] = useState<Record<SmartCategoryId, number>>({
-    images: 0,
-    videos: 0,
-    audio: 0,
-    documents: 0,
-    downloads: 0,
-    apk: 0,
-    archives: 0,
-    recent: 0,
-    large: 0,
-    favorites: 0,
+  const [categoryStats, setCategoryStats] = useState<Record<SmartCategoryId, CategoryStat>>({
+    images: { count: 0, bytes: 0 },
+    videos: { count: 0, bytes: 0 },
+    audio: { count: 0, bytes: 0 },
+    documents: { count: 0, bytes: 0 },
+    downloads: { count: 0, bytes: 0 },
+    apk: { count: 0, bytes: 0 },
+    archives: { count: 0, bytes: 0 },
+    recent: { count: 0, bytes: 0 },
+    large: { count: 0, bytes: 0 },
+    favorites: { count: 0, bytes: 0 },
   });
   const [recentFiles, setRecentFiles] = useState<FileEntry[]>([]);
   const [favoriteFiles, setFavoriteFiles] = useState<FileEntry[]>([]);
@@ -154,14 +155,14 @@ export default function App() {
 
   const refreshSummaries = useCallback(async (cfg: AppSettings) => {
     const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
-    const [bd, counts, recents, favs] = await Promise.all([
+    const [bd, stats, recents, favs] = await Promise.all([
       getStorageBreakdown(),
-      getCategoryCounts(cfg.showHidden, thresholdBytes),
+      getCategoryStats(cfg.showHidden, thresholdBytes),
       getRecentlyAccessedFiles(cfg.showHidden),
       getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
     ]);
     setBreakdown(bd);
-    setCategoryCounts(counts);
+    setCategoryStats(stats);
     setRecentFiles(recents);
     setFavoriteFiles(favs);
   }, []);
@@ -528,7 +529,7 @@ export default function App() {
           ) : activeTab === 'home' ? (
             <HomeView
               breakdown={breakdown}
-              categoryCounts={categoryCounts}
+              categoryStats={categoryStats}
               recentFiles={recentFiles}
               settings={settings}
               onOpenCategory={(cat) => {

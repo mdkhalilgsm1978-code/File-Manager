@@ -1321,36 +1321,86 @@ export async function clearTemporaryCache(): Promise<number> {
   return reclaimed;
 }
 
-export async function getCategoryCounts(showHidden: boolean, largeThresholdBytes: number): Promise<Record<SmartCategoryId, number>> {
+export interface CategoryStat {
+  count: number;
+  bytes: number;
+}
+
+export async function getCategoryStats(
+  showHidden: boolean,
+  largeThresholdBytes: number
+): Promise<Record<SmartCategoryId, CategoryStat>> {
   const all = await getAllEntriesRaw();
   const visible = all.filter((e) => !e.inTrash && !e.inSecureFolder && (showHidden || !e.isHidden));
   const now = Date.now();
-  const counts: Record<SmartCategoryId, number> = {
-    images: 0,
-    videos: 0,
-    audio: 0,
-    documents: 0,
-    downloads: 0,
-    apk: 0,
-    archives: 0,
-    recent: 0,
-    large: 0,
-    favorites: 0,
+  const stats: Record<SmartCategoryId, CategoryStat> = {
+    images: { count: 0, bytes: 0 },
+    videos: { count: 0, bytes: 0 },
+    audio: { count: 0, bytes: 0 },
+    documents: { count: 0, bytes: 0 },
+    downloads: { count: 0, bytes: 0 },
+    apk: { count: 0, bytes: 0 },
+    archives: { count: 0, bytes: 0 },
+    recent: { count: 0, bytes: 0 },
+    large: { count: 0, bytes: 0 },
+    favorites: { count: 0, bytes: 0 },
   };
 
   for (const e of visible) {
-    if (e.isFavorite) counts.favorites++;
+    if (e.isFavorite) {
+      stats.favorites.count++;
+      stats.favorites.bytes += e.size;
+    }
     if (e.isFolder) continue;
-    if (e.kind === 'image') counts.images++;
-    else if (e.kind === 'video') counts.videos++;
-    else if (e.kind === 'audio') counts.audio++;
-    else if (e.kind === 'document') counts.documents++;
-    else if (e.kind === 'apk') counts.apk++;
-    else if (e.kind === 'archive') counts.archives++;
-    if (e.path.startsWith('/Internal Storage/Downloads/')) counts.downloads++;
-    if (now - e.modifiedAt < 7 * 24 * 3600 * 1000) counts.recent++;
-    if (e.size >= largeThresholdBytes) counts.large++;
+    if (e.kind === 'image') {
+      stats.images.count++;
+      stats.images.bytes += e.size;
+    } else if (e.kind === 'video') {
+      stats.videos.count++;
+      stats.videos.bytes += e.size;
+    } else if (e.kind === 'audio') {
+      stats.audio.count++;
+      stats.audio.bytes += e.size;
+    } else if (e.kind === 'document') {
+      stats.documents.count++;
+      stats.documents.bytes += e.size;
+    } else if (e.kind === 'apk') {
+      stats.apk.count++;
+      stats.apk.bytes += e.size;
+    } else if (e.kind === 'archive') {
+      stats.archives.count++;
+      stats.archives.bytes += e.size;
+    }
+    if (e.path.startsWith('/Internal Storage/Downloads/')) {
+      stats.downloads.count++;
+      stats.downloads.bytes += e.size;
+    }
+    if (now - e.modifiedAt < 7 * 24 * 3600 * 1000) {
+      stats.recent.count++;
+      stats.recent.bytes += e.size;
+    }
+    if (e.size >= largeThresholdBytes) {
+      stats.large.count++;
+      stats.large.bytes += e.size;
+    }
   }
 
-  return counts;
+  return stats;
 }
+
+export async function getCategoryCounts(showHidden: boolean, largeThresholdBytes: number): Promise<Record<SmartCategoryId, number>> {
+  const stats = await getCategoryStats(showHidden, largeThresholdBytes);
+  return {
+    images: stats.images.count,
+    videos: stats.videos.count,
+    audio: stats.audio.count,
+    documents: stats.documents.count,
+    downloads: stats.downloads.count,
+    apk: stats.apk.count,
+    archives: stats.archives.count,
+    recent: stats.recent.count,
+    large: stats.large.count,
+    favorites: stats.favorites.count,
+  };
+}
+

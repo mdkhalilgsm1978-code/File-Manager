@@ -11,14 +11,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.data.db.RecentHistoryEntity
 import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.data.repository.SmartCategory
 import com.folio.files.data.repository.StorageVolumeInfo
+import com.folio.files.ui.components.*
 import com.folio.files.ui.formatBytes
 import com.folio.files.ui.formatTimestamp
 import java.io.File
@@ -26,20 +29,20 @@ import java.io.File
 private data class CategoryTile(
     val category: SmartCategory,
     val label: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val tint: Color
 )
 
-private val SMART_CATEGORIES = listOf(
-    CategoryTile(SmartCategory.IMAGES, "Images", Icons.Outlined.Image),
-    CategoryTile(SmartCategory.VIDEOS, "Videos", Icons.Outlined.VideoLibrary),
-    CategoryTile(SmartCategory.AUDIO, "Audio & Music", Icons.Outlined.AudioFile),
-    CategoryTile(SmartCategory.DOCUMENTS, "Documents", Icons.Outlined.Description),
-    CategoryTile(SmartCategory.DOWNLOADS, "Downloads", Icons.Outlined.Download),
-    CategoryTile(SmartCategory.APK, "APK Files", Icons.Outlined.Android),
-    CategoryTile(SmartCategory.ARCHIVES, "ZIP & Archives", Icons.Outlined.FolderZip),
-    CategoryTile(SmartCategory.RECENT, "Recently Added", Icons.Outlined.Schedule),
-    CategoryTile(SmartCategory.LARGE, "Large Files", Icons.Outlined.Storage),
-    CategoryTile(SmartCategory.FAVORITES, "Favorites", Icons.Outlined.Favorite)
+private val SMART_CATEGORY_TILES = listOf(
+    CategoryTile(SmartCategory.IMAGES, "Images", Icons.Outlined.Image, Color(0xFF7E22CE)),
+    CategoryTile(SmartCategory.AUDIO, "Audio", Icons.Outlined.MusicNote, Color(0xFF0D9488)),
+    CategoryTile(SmartCategory.VIDEOS, "Videos", Icons.Outlined.Movie, Color(0xFFDC2626)),
+    CategoryTile(SmartCategory.DOCUMENTS, "Documents", Icons.Outlined.Notes, Color(0xFF2563EB)),
+    CategoryTile(SmartCategory.APK, "Apps", Icons.Outlined.Android, Color(0xFF84CC16)),
+    CategoryTile(SmartCategory.RECENT, "New files", Icons.Outlined.Schedule, Color(0xFF64748B)),
+    CategoryTile(SmartCategory.ARCHIVES, "Archives", Icons.Outlined.FolderZip, Color(0xFFD97706)),
+    CategoryTile(SmartCategory.LARGE, "Large files", Icons.Outlined.Storage, Color(0xFFEA580C)),
+    CategoryTile(SmartCategory.FAVORITES, "Favorites", Icons.Outlined.Favorite, Color(0xFFE11D48))
 )
 
 @Composable
@@ -54,10 +57,15 @@ fun HomeScreen(
     onOpenSearch: () -> Unit,
     onOpenRecent: (DeviceFileItem) -> Unit
 ) {
+    val primaryVol = volumes.firstOrNull()
+    val usedBytes = primaryVol?.let { (it.totalBytes - it.freeBytes).coerceAtLeast(0L) } ?: 0L
+    val totalBytes = primaryVol?.totalBytes ?: 0L
+    val usedPct = if (totalBytes > 0L) ((usedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt() else 0
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         if (!hasStoragePermission) {
             item {
@@ -89,10 +97,10 @@ fun HomeScreen(
         item {
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSearch),
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -106,78 +114,96 @@ fun HomeScreen(
             }
         }
 
+        // Primary 3-column reference grid: Main storage, Downloads, Storage Analysis (+ SD Card)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Storage Volumes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = onOpenAnalyzer) { Text("Analyze") }
-            }
-        }
-
-        items(volumes.size) { index ->
-            val vol = volumes[index]
-            val used = (vol.totalBytes - vol.freeBytes).coerceAtLeast(0L)
-            val progress = if (vol.totalBytes > 0L) (used.toFloat() / vol.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth().clickable { onOpenVolume(index) },
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(
-                            if (vol.isRemovable) Icons.Outlined.SdCard else Icons.Outlined.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(vol.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${formatBytes(used)} used of ${formatBytes(vol.totalBytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HomeGridCell(
+                        modifier = Modifier.weight(1f),
+                        label = "Main storage",
+                        subtitle = if (totalBytes > 0L) "${formatBytes(usedBytes)} / ${formatBytes(totalBytes)}" else "--",
+                        onClick = { onOpenVolume(0) }
+                    ) {
+                        MainStorageDriveIcon(size = 54.dp)
                     }
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(6.dp)
-                    )
+
+                    HomeGridCell(
+                        modifier = Modifier.weight(1f),
+                        label = "Downloads",
+                        subtitle = "Quick access",
+                        onClick = { onOpenCategory(SmartCategory.DOWNLOADS) }
+                    ) {
+                        ManilaFolderIcon(badge = FolderBadgeType.DOWNLOADS, size = 54.dp)
+                    }
+
+                    HomeGridCell(
+                        modifier = Modifier.weight(1f),
+                        label = "Storage Analysis",
+                        subtitle = "$usedPct% used",
+                        onClick = onOpenAnalyzer
+                    ) {
+                        StorageAnalysisPieIcon(size = 54.dp)
+                    }
                 }
-            }
-        }
 
-        item {
-            Text("Categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SMART_CATEGORIES.chunked(2).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEach { tile ->
-                            ElevatedCard(
-                                modifier = Modifier.weight(1f).clickable { onOpenCategory(tile.category) },
-                                shape = RoundedCornerShape(18.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(tile.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        tile.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                // Removable SD Card row if present
+                if (volumes.size > 1) {
+                    val sd = volumes[1]
+                    val sdUsed = (sd.totalBytes - sd.freeBytes).coerceAtLeast(0L)
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenVolume(1) },
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SquircleIconTile(
+                                icon = Icons.Outlined.SdCard,
+                                tint = Color(0xFF0F766E),
+                                size = 44.dp,
+                                iconSize = 24.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sd.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${formatBytes(sdUsed)} / ${formatBytes(sd.totalBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
+                            Icon(Icons.Outlined.ChevronRight, contentDescription = null)
+                        }
+                    }
+                }
+
+                // 3-column squircle category tiles
+                SMART_CATEGORY_TILES.chunked(3).forEach { rowTiles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowTiles.forEach { tile ->
+                            HomeGridCell(
+                                modifier = Modifier.weight(1f),
+                                label = tile.label,
+                                subtitle = null,
+                                onClick = { onOpenCategory(tile.category) }
+                            ) {
+                                SquircleIconTile(
+                                    icon = tile.icon,
+                                    tint = tile.tint,
+                                    size = 54.dp,
+                                    iconSize = 28.dp
+                                )
+                            }
+                        }
+                        repeat(3 - rowTiles.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -198,30 +224,63 @@ fun HomeScreen(
             }
         } else {
             items(recents.take(8)) { recent ->
+                val item = DeviceFileItem(
+                    path = recent.path,
+                    name = recent.name,
+                    isDirectory = File(recent.path).isDirectory,
+                    sizeBytes = recent.sizeBytes,
+                    modifiedAt = recent.accessedAt,
+                    mimeType = recent.mimeType,
+                    isHidden = recent.name.startsWith(".")
+                )
                 ListItem(
                     headlineContent = { Text(recent.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         Text("${formatBytes(recent.sizeBytes)} · ${formatTimestamp(recent.accessedAt)}")
                     },
-                    leadingContent = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                    leadingContent = { PremiumFileIcon(item = item, size = 42.dp) },
                     modifier = Modifier.clickable {
-                        val f = File(recent.path)
-                        if (f.exists()) {
-                            onOpenRecent(
-                                DeviceFileItem(
-                                    path = f.absolutePath,
-                                    name = f.name,
-                                    isDirectory = f.isDirectory,
-                                    sizeBytes = recent.sizeBytes,
-                                    modifiedAt = f.lastModified(),
-                                    mimeType = recent.mimeType,
-                                    isHidden = f.name.startsWith(".")
-                                )
-                            )
-                        }
+                        if (File(recent.path).exists()) onOpenRecent(item)
                     }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeGridCell(
+    modifier: Modifier = Modifier,
+    label: String,
+    subtitle: String?,
+    onClick: () -> Unit,
+    iconContent: @Composable () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        iconContent()
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
