@@ -76,7 +76,14 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_VAL" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
           else
-            keytool -list -keystore android/app/debug.keystore -storepass android -storetype PKCS12 >/dev/null
+            if [ -s android/app/debug.keystore.b64 ]; then
+              base64 --decode android/app/debug.keystore.b64 > android/app/debug.keystore
+            fi
+            if [ ! -s android/app/debug.keystore ]; then
+              echo "Error: android/app/debug.keystore not found."
+              exit 1
+            fi
+            keytool -list -keystore android/app/debug.keystore -storepass android -storetype PKCS12
           fi
 
       - name: Build Release APK
