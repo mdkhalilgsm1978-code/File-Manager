@@ -75,19 +75,18 @@ jobs:
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Debug & Release APKs
+      - name: Build Release APK
         working-directory: android
         run: |
-          gradle assembleDebug assembleRelease \
+          gradle assembleRelease \
             -PAPP_VERSION_CODE="${{ github.run_number }}" \
             -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
             -PGITHUB_REPO="${{ github.repository }}" \
             --no-daemon --stacktrace
 
-      - name: Prepare APK artifacts
+      - name: Prepare Release APK
         run: |
           mkdir -p release-apks
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apks/FolioFiles-debug.apk
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
             cp android/app/build/outputs/apk/release/app-release.apk release-apks/FolioFiles-release.apk
           else
@@ -95,17 +94,11 @@ jobs:
           fi
           ls -lh release-apks/
 
-      - name: Upload workflow APK artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: FolioFiles-APKs
-          path: release-apks/*.apk
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$RELEASE_TAG" release-apks/*.apk \
+          gh release create "$RELEASE_TAG" release-apks/FolioFiles-release.apk \
             --title "Folio Files $RELEASE_TAG" \
             --generate-notes \
-            || gh release upload "$RELEASE_TAG" release-apks/*.apk --clobber
+            || gh release upload "$RELEASE_TAG" release-apks/FolioFiles-release.apk --clobber
