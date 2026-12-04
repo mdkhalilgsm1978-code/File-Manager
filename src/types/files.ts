@@ -1,0 +1,136 @@
+export type StorageVolume = 'internal' | 'sdcard';
+
+export type FileKind =
+  | 'folder'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'document'
+  | 'apk'
+  | 'archive'
+  | 'other';
+
+export type SmartCategoryId =
+  | 'images'
+  | 'videos'
+  | 'audio'
+  | 'documents'
+  | 'downloads'
+  | 'apk'
+  | 'archives'
+  | 'recent'
+  | 'large'
+  | 'favorites';
+
+export type SortField = 'name' | 'size' | 'date' | 'type';
+export type SortDirection = 'asc' | 'desc';
+export type ViewMode = 'list' | 'grid';
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type NavTab = 'home' | 'browse' | 'tools' | 'settings';
+
+export interface FileEntry {
+  id: string;
+  name: string;
+  parentId: string | null;
+  volume: StorageVolume;
+  path: string;
+  isFolder: boolean;
+  mimeType: string;
+  extension: string;
+  kind: FileKind;
+  size: number;
+  createdAt: number;
+  modifiedAt: number;
+  accessedAt?: number;
+  isHidden: boolean;
+  isFavorite: boolean;
+  inTrash: boolean;
+  trashedAt?: number;
+  originalParentId?: string | null;
+  originalPath?: string;
+  inSecureFolder: boolean;
+  blobKey?: string;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  viewMode: ViewMode;
+  gridColumns: 2 | 3 | 4;
+  sortField: SortField;
+  sortDirection: SortDirection;
+  showHidden: boolean;
+  largeFileThresholdMB: number;
+  sdCardEnabled: boolean;
+  securePinHash: string | null;
+  securePinSalt: string | null;
+  biometricEnabled: boolean;
+  biometricCredentialId: string | null;
+}
+
+export interface StorageBreakdown {
+  totalUsedBytes: number;
+  internalUsedBytes: number;
+  internalCapacityBytes: number;
+  sdCardUsedBytes: number;
+  sdCardCapacityBytes: number;
+  categories: {
+    id: 'images' | 'videos' | 'audio' | 'documents' | 'archives' | 'apk' | 'other' | 'trash' | 'secure';
+    label: string;
+    bytes: number;
+    count: number;
+    colorClass: string;
+  }[];
+  largestFiles: FileEntry[];
+  cacheBytes: number;
+}
+
+export interface ProgressTask {
+  id: string;
+  label: string;
+  current: number;
+  total: number;
+  status: 'running' | 'done' | 'error';
+  errorMessage?: string;
+}
+
+export interface ZipEntryInfo {
+  path: string;
+  name: string;
+  isFolder: boolean;
+  size: number;
+  compressedSize: number;
+  date: Date;
+}
+
+export interface ApkInspectionResult {
+  fileName: string;
+  fileSize: number;
+  packageName: string;
+  versionName: string;
+  versionCode: string;
+  minSdk: string;
+  targetSdk: string;
+  appLabel: string;
+  permissions: string[];
+  abis: string[];
+  dexCount: number;
+  entryCount: number;
+  signed: boolean;
+  signatureFiles: string[];
+  iconDataUrl: string | null;
+  breakdown: {
+    dexBytes: number;
+    resourcesBytes: number;
+    nativeLibsBytes: number;
+    assetsAndOtherBytes: number;
+  };
+}
+
+export type ToolScreen =
+  | 'hub'
+  | 'analyzer'
+  | 'trash'
+  | 'secure'
+  | 'favorites'
+  | 'recents'
+  | 'mounted';

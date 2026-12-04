@@ -1,0 +1,6 @@
+{
+  "name": "Folio Files",
+  "description": "Material 3 file manager with smart categories, built-in media viewers, ZIP archive tools, APK inspector, storage analyzer, recycle bin, and PIN-protected secure folder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

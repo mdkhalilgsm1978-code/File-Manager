@@ -1,0 +1,882 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  FolderKanban,
+  Home,
+  Moon,
+  Settings as SettingsIcon,
+  Sun,
+  Wrench,
+} from 'lucide-react';
+import {
+  AppSettings,
+  FileEntry,
+  NavTab,
+  ProgressTask,
+  SmartCategoryId,
+  SortDirection,
+  SortField,
+  StorageBreakdown,
+  StorageVolume,
+  ToolScreen,
+  ViewMode,
+} from './types/files';
+import {
+  copyEntries,
+  createFolder,
+  createOrUpdateTextFile,
+  createZipArchive,
+  DEFAULT_SETTINGS,
+  ensureSeeded,
+  extractZipArchive,
+  getBlob,
+  getCategoryCounts,
+  getRecentlyAccessedFiles,
+  getSettings,
+  getSmartCategoryEntries,
+  getStorageBreakdown,
+  importFiles,
+  listDirectory,
+  markAccessed,
+  moveEntries,
+  moveToSecureFolder,
+  moveToTrash,
+  renameEntry,
+  saveSettings,
+  searchEntries,
+  setFavoritesBulk,
+  toggleFavorite,
+} from './services/storageDb';
+import { shareFileBlob, triggerBlobDownload } from './services/localMountService';
+import { isTextEditable, sortEntries } from './utils/formatters';
+import { HomeView } from './components/views/HomeView';
+import { BrowseView } from './components/views/BrowseView';
+import { ToolsView } from './components/views/ToolsView';
+import { SettingsView } from './components/views/SettingsView';
+import { ImageViewerModal } from './components/viewers/ImageViewerModal';
+import { VideoPlayerModal } from './components/viewers/VideoPlayerModal';
+import { AudioPlayerBar } from './components/viewers/AudioPlayerBar';
+import { DocumentViewerModal } from './components/viewers/DocumentViewerModal';
+import { ZipViewerModal } from './components/viewers/ZipViewerModal';
+import { ApkInspectorModal } from './components/viewers/ApkInspectorModal';
+import { FilePropertiesModal } from './components/modals/FilePropertiesModal';
+import { DestinationPickerModal } from './components/modals/DestinationPickerModal';
+import { PromptModal } from './components/modals/PromptModal';
+
+type PromptState =
+  | { kind: 'new_folder' }
+  | { kind: 'new_note' }
+  | { kind: 'rename'; entry: FileEntry }
+  | { kind: 'compress'; ids: string[]; defaultName: string }
+  | null;
+
+type DestinationState =
+  | { kind: 'copy'; ids: string[] }
+  | { kind: 'move'; ids: string[] }
+  | { kind: 'extract'; entry: FileEntry; selectedPaths?: string[] }
+  | null;
+
+export default function App() {
+  const [ready, setReady] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [toolScreen, setToolScreen] = useState<ToolScreen>('hub');
+
+  // Browse state
+  const [volume, setVolume] = useState<StorageVolume>('internal');
+  const [breadcrumbs, setBreadcrumbs] = useState<{ id: string | null; name: string }[]>([
+    { id: null, name: 'Internal Storage' },
+  ]);
+  const [activeCategory, setActiveCategory] = useState<SmartCategoryId | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [rawEntries, setRawEntries] = useState<FileEntry[]>([]);
+  const [loadingDir, setLoadingDir] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  // Home & Tools summary state
+  const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
+  const [categoryCounts, setCategoryCounts] = useState<Record<SmartCategoryId, number>>({
+    images: 0,
+    videos: 0,
+    audio: 0,
+    documents: 0,
+    downloads: 0,
+    apk: 0,
+    archives: 0,
+    recent: 0,
+    large: 0,
+    favorites: 0,
+  });
+  const [recentFiles, setRecentFiles] = useState<FileEntry[]>([]);
+  const [favoriteFiles, setFavoriteFiles] = useState<FileEntry[]>([]);
+
+  // Viewers & Modals
+  const [imageViewer, setImageViewer] = useState<{ list: FileEntry[]; initialId: string } | null>(null);
+  const [videoViewer, setVideoViewer] = useState<{ list: FileEntry[]; initialId: string } | null>(null);
+  const [audioPlayer, setAudioPlayer] = useState<{ list: FileEntry[]; currentId: string } | null>(null);
+  const [docViewer, setDocViewer] = useState<FileEntry | null>(null);
+  const [zipViewer, setZipViewer] = useState<FileEntry | null>(null);
+  const [apkViewer, setApkViewer] = useState<FileEntry | null>(null);
+  const [propertiesEntry, setPropertiesEntry] = useState<FileEntry | null>(null);
+  const [promptState, setPromptState] = useState<PromptState>(null);
+  const [destState, setDestState] = useState<DestinationState>(null);
+
+  // Progress & Toast feedback
+  const [task, setTask] = useState<ProgressTask | null>(null);
+  const [toast, setToast] = useState<string>('');
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Apply Light / Dark / System theme
+  useEffect(() => {
+    const apply = () => {
+      const prefersDark =
+        window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const isDark = settings.theme === 'dark' || (settings.theme === 'system' && prefersDark);
+      document.documentElement.classList.toggle('dark', isDark);
+    };
+    apply();
+    if (settings.theme === 'system' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+  }, [settings.theme]);
+
+  const currentFolderId = breadcrumbs[breadcrumbs.length - 1]?.id ?? null;
+
+  const refreshSummaries = useCallback(async (cfg: AppSettings) => {
+    const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
+    const [bd, counts, recents, favs] = await Promise.all([
+      getStorageBreakdown(),
+      getCategoryCounts(cfg.showHidden, thresholdBytes),
+      getRecentlyAccessedFiles(cfg.showHidden),
+      getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
+    ]);
+    setBreakdown(bd);
+    setCategoryCounts(counts);
+    setRecentFiles(recents);
+    setFavoriteFiles(favs);
+  }, []);
+
+  const refreshBrowseEntries = useCallback(
+    async (cfg: AppSettings) => {
+      setLoadingDir(true);
+      try {
+        const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
+        let list: FileEntry[] = [];
+        if (searchQuery.trim()) {
+          list = await searchEntries(searchQuery, cfg.showHidden);
+        } else if (activeCategory) {
+          list = await getSmartCategoryEntries(activeCategory, cfg.showHidden, thresholdBytes);
+        } else {
+          list = await listDirectory(volume, currentFolderId, cfg.showHidden);
+        }
+        setRawEntries(list);
+      } finally {
+        setLoadingDir(false);
+      }
+    },
+    [searchQuery, activeCategory, volume, currentFolderId]
+  );
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refreshSummaries(settings), refreshBrowseEntries(settings)]);
+  }, [refreshSummaries, refreshBrowseEntries, settings]);
+
+  // Boot sequence
+  useEffect(() => {
+    (async () => {
+      await ensureSeeded();
+      const loaded = await getSettings();
+      setSettings(loaded);
+      await refreshSummaries(loaded);
+      await refreshBrowseEntries(loaded);
+      setReady(true);
+    })();
+  }, []);
+
+  // Re-fetch browse list when directory/category/search/hidden changes
+  useEffect(() => {
+    if (!ready) return;
+    refreshBrowseEntries(settings);
+    setSelectedIds(new Set());
+  }, [ready, volume, currentFolderId, activeCategory, searchQuery, settings.showHidden, settings.largeFileThresholdMB, refreshBrowseEntries]);
+
+  const sortedEntries = useMemo(
+    () => sortEntries(rawEntries, settings.sortField, settings.sortDirection),
+    [rawEntries, settings.sortField, settings.sortDirection]
+  );
+
+  const updateSettings = async (patch: Partial<AppSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    await saveSettings(next);
+    if (patch.showHidden !== undefined || patch.largeFileThresholdMB !== undefined) {
+      await refreshSummaries(next);
+    }
+  };
+
+  const runProgressTask = async (
+    label: string,
+    work: (onProgress: (current: number, total: number) => void) => Promise<void>
+  ) => {
+    const id = `task_${Date.now()}`;
+    setTask({ id, label, current: 0, total: 1, status: 'running' });
+    try {
+      await work((current, total) => {
+        setTask({ id, label, current, total: Math.max(1, total), status: 'running' });
+      });
+      setTask(null);
+      await refreshAll();
+    } catch (err) {
+      setTask(null);
+      notify(err instanceof Error ? err.message : 'Operation failed.');
+    }
+  };
+
+  const handleOpenEntry = async (entry: FileEntry, contextList?: FileEntry[]) => {
+    if (entry.isFolder) {
+      setSearchQuery('');
+      setActiveCategory(null);
+      setVolume(entry.volume);
+      setBreadcrumbs((prev) => [...prev, { id: entry.id, name: entry.name }]);
+      setActiveTab('browse');
+      return;
+    }
+
+    await markAccessed(entry.id);
+    refreshSummaries(settings);
+
+    const pool = contextList || sortedEntries;
+
+    if (entry.kind === 'image') {
+      const imgs = pool.filter((e) => e.kind === 'image');
+      setImageViewer({
+        list: imgs.some((i) => i.id === entry.id) ? imgs : [entry],
+        initialId: entry.id,
+      });
+    } else if (entry.kind === 'video') {
+      const vids = pool.filter((e) => e.kind === 'video');
+      setVideoViewer({
+        list: vids.some((v) => v.id === entry.id) ? vids : [entry],
+        initialId: entry.id,
+      });
+    } else if (entry.kind === 'audio') {
+      const tracks = pool.filter((e) => e.kind === 'audio');
+      setAudioPlayer({
+        list: tracks.some((t) => t.id === entry.id) ? tracks : [entry],
+        currentId: entry.id,
+      });
+    } else if (entry.kind === 'apk') {
+      setApkViewer(entry);
+    } else if (entry.kind === 'archive') {
+      setZipViewer(entry);
+    } else if (entry.kind === 'document' || isTextEditable(entry)) {
+      setDocViewer(entry);
+    } else {
+      // Fallback: inspect properties or offer download
+      setPropertiesEntry(entry);
+    }
+  };
+
+  const handleShareOrDownload = async (entry: FileEntry) => {
+    if (!entry.blobKey) return;
+    const blob = await getBlob(entry.blobKey);
+    if (!blob) {
+      notify('File data unavailable.');
+      return;
+    }
+    try {
+      const res = await shareFileBlob(entry, blob);
+      if (res === 'downloaded') notify(`Downloaded "${entry.name}".`);
+    } catch {
+      triggerBlobDownload(blob, entry.name);
+      notify(`Downloaded "${entry.name}".`);
+    }
+  };
+
+  const handleSingleAction = async (
+    action:
+      | 'rename'
+      | 'copy'
+      | 'move'
+      | 'delete'
+      | 'favorite'
+      | 'share'
+      | 'properties'
+      | 'compress'
+      | 'secure',
+    entry: FileEntry
+  ) => {
+    switch (action) {
+      case 'rename':
+        setPromptState({ kind: 'rename', entry });
+        break;
+      case 'copy':
+        setDestState({ kind: 'copy', ids: [entry.id] });
+        break;
+      case 'move':
+        setDestState({ kind: 'move', ids: [entry.id] });
+        break;
+      case 'favorite': {
+        const updated = await toggleFavorite(entry.id);
+        await refreshAll();
+        if (updated) {
+          notify(updated.isFavorite ? 'Added to Favorites.' : 'Removed from Favorites.');
+        }
+        break;
+      }
+      case 'compress':
+        setPromptState({
+          kind: 'compress',
+          ids: [entry.id],
+          defaultName: `${entry.name.replace(/\.[^.]+$/, '')}.zip`,
+        });
+        break;
+      case 'secure':
+        if (!settings.securePinHash) {
+          notify('Set up a Secure Folder PIN in Tools -> Secure Folder first.');
+          setActiveTab('tools');
+          setToolScreen('secure');
+          return;
+        }
+        await runProgressTask('Moving to Secure Folder...', async (onProgress) => {
+          await moveToSecureFolder([entry.id], onProgress);
+        });
+        notify(`Moved "${entry.name}" to Secure Folder.`);
+        break;
+      case 'share':
+        await handleShareOrDownload(entry);
+        break;
+      case 'properties':
+        setPropertiesEntry(entry);
+        break;
+      case 'delete':
+        await runProgressTask('Moving to Recycle Bin...', async (onProgress) => {
+          await moveToTrash([entry.id], onProgress);
+        });
+        notify(`Moved "${entry.name}" to Recycle Bin.`);
+        break;
+    }
+  };
+
+  const handleBulkAction = async (
+    action: 'copy' | 'move' | 'delete' | 'compress' | 'favorite' | 'secure'
+  ) => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+
+    switch (action) {
+      case 'copy':
+        setDestState({ kind: 'copy', ids });
+        break;
+      case 'move':
+        setDestState({ kind: 'move', ids });
+        break;
+      case 'compress':
+        setPromptState({
+          kind: 'compress',
+          ids,
+          defaultName: `Archive_${new Date().toISOString().slice(0, 10)}.zip`,
+        });
+        break;
+      case 'favorite':
+        await setFavoritesBulk(ids, true);
+        setSelectedIds(new Set());
+        await refreshAll();
+        notify(`Added ${ids.length} items to Favorites.`);
+        break;
+      case 'secure': {
+        if (!settings.securePinHash) {
+          notify('Set up a Secure Folder PIN in Tools -> Secure Folder first.');
+          setActiveTab('tools');
+          setToolScreen('secure');
+          return;
+        }
+        await runProgressTask('Securing files...', async (onProgress) => {
+          await moveToSecureFolder(ids, onProgress);
+        });
+        setSelectedIds(new Set());
+        notify('Moved selected files to Secure Folder.');
+        break;
+      }
+      case 'delete':
+        await runProgressTask('Moving to Recycle Bin...', async (onProgress) => {
+          await moveToTrash(ids, onProgress);
+        });
+        setSelectedIds(new Set());
+        notify(`Moved ${ids.length} items to Recycle Bin.`);
+        break;
+    }
+  };
+
+  const handleSwitchVolume = (v: StorageVolume) => {
+    setVolume(v);
+    setActiveCategory(null);
+    setSearchQuery('');
+    setBreadcrumbs([{ id: null, name: v === 'internal' ? 'Internal Storage' : 'SD Card' }]);
+  };
+
+  const browseMode: 'directory' | 'category' | 'search' = searchQuery.trim()
+    ? 'search'
+    : activeCategory
+    ? 'category'
+    : 'directory';
+
+  const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'home', label: 'Home', icon: <Home className="w-5 h-5" /> },
+    { id: 'browse', label: 'Browse', icon: <FolderKanban className="w-5 h-5" /> },
+    { id: 'tools', label: 'Tools', icon: <Wrench className="w-5 h-5" /> },
+    { id: 'settings', label: 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
+  ];
+
+  const isDarkActive =
+    settings.theme === 'dark' ||
+    (settings.theme === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+
+  const pageTitle =
+    activeTab === 'home'
+      ? 'Dashboard'
+      : activeTab === 'browse'
+      ? 'File Explorer'
+      : activeTab === 'tools'
+      ? 'Tools'
+      : 'Settings';
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#F6F8FC] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100">
+      {/* Desktop Navigation Rail */}
+      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-60 shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#161B22] p-3 lg:p-4 justify-between sticky top-0 h-screen">
+        <div className="space-y-6">
+          <div className="px-2 py-1.5 flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-display font-bold text-base shrink-0">
+              F
+            </div>
+            <span className="hidden lg:block font-display font-bold text-base tracking-tight whitespace-nowrap">
+              Folio Files
+            </span>
+          </div>
+
+          <nav className="space-y-1.5" aria-label="Primary navigation">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    if (item.id === 'tools') setToolScreen('hub');
+                  }}
+                  className={`w-full flex items-center justify-center lg:justify-start gap-3 px-3 py-3 rounded-2xl text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="hidden lg:inline whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <button
+          onClick={() => updateSettings({ theme: isDarkActive ? 'light' : 'dark' })}
+          className="flex items-center justify-center lg:justify-start gap-3 px-3 py-2.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+        >
+          {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          <span className="hidden lg:inline">{isDarkActive ? 'Light Mode' : 'Dark Mode'}</span>
+        </button>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 pb-20 md:pb-8">
+        {/* Top App Bar */}
+        <header className="sticky top-0 z-30 h-14 px-4 md:px-8 bg-[#F6F8FC]/90 dark:bg-[#0D1117]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="md:hidden font-display font-bold text-base tracking-tight whitespace-nowrap">
+              Folio Files
+            </span>
+            <span className="hidden md:inline font-display font-semibold text-base text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              {pageTitle}
+            </span>
+          </div>
+
+          <button
+            onClick={() => updateSettings({ theme: isDarkActive ? 'light' : 'dark' })}
+            className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+            aria-label="Toggle theme"
+          >
+            {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </header>
+
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 py-5 md:py-7">
+          {!ready ? (
+            <div className="py-20 text-center text-sm text-slate-500">Initializing storage...</div>
+          ) : activeTab === 'home' ? (
+            <HomeView
+              breakdown={breakdown}
+              categoryCounts={categoryCounts}
+              recentFiles={recentFiles}
+              settings={settings}
+              onOpenCategory={(cat) => {
+                setSearchQuery('');
+                setActiveCategory(cat);
+                setActiveTab('browse');
+              }}
+              onOpenVolume={(vol) => {
+                handleSwitchVolume(vol);
+                setActiveTab('browse');
+              }}
+              onOpenAnalyzer={() => {
+                setActiveTab('tools');
+                setToolScreen('analyzer');
+              }}
+              onOpenFile={(entry) => handleOpenEntry(entry, recentFiles)}
+              onOpenSearch={() => {
+                setActiveCategory(null);
+                setActiveTab('browse');
+              }}
+            />
+          ) : activeTab === 'browse' ? (
+            <BrowseView
+              mode={browseMode}
+              activeCategory={activeCategory}
+              volume={volume}
+              breadcrumbs={breadcrumbs}
+              entries={sortedEntries}
+              loading={loadingDir}
+              searchQuery={searchQuery}
+              settings={settings}
+              selectedIds={selectedIds}
+              onSearchChange={setSearchQuery}
+              onClearCategory={() => setActiveCategory(null)}
+              onSwitchVolume={handleSwitchVolume}
+              onNavigateBreadcrumb={(idx) => setBreadcrumbs((b) => b.slice(0, idx + 1))}
+              onOpenEntry={(entry) => handleOpenEntry(entry, sortedEntries)}
+              onToggleSelect={(id) =>
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onSelectAll={() => setSelectedIds(new Set(sortedEntries.map((e) => e.id)))}
+              onClearSelection={() => setSelectedIds(new Set())}
+              onRefresh={refreshAll}
+              onChangeSort={(field: SortField, dir: SortDirection) =>
+                updateSettings({ sortField: field, sortDirection: dir })
+              }
+              onChangeViewMode={(viewMode: ViewMode) => updateSettings({ viewMode })}
+              onToggleHidden={() => updateSettings({ showHidden: !settings.showHidden })}
+              onNewFolder={() => setPromptState({ kind: 'new_folder' })}
+              onNewTextFile={() => setPromptState({ kind: 'new_note' })}
+              onImportFiles={(fileList) => {
+                const files = Array.from(fileList);
+                runProgressTask(`Importing ${files.length} file(s)...`, async (onProgress) => {
+                  await importFiles(files, currentFolderId, volume, onProgress);
+                });
+                notify(`Imported ${files.length} file(s).`);
+              }}
+              onSingleAction={handleSingleAction}
+              onBulkAction={handleBulkAction}
+            />
+          ) : activeTab === 'tools' ? (
+            <ToolsView
+              screen={toolScreen}
+              onNavigateScreen={setToolScreen}
+              breakdown={breakdown}
+              favorites={favoriteFiles}
+              recents={recentFiles}
+              settings={settings}
+              onUpdateSettings={updateSettings}
+              onOpenFile={(entry) => handleOpenEntry(entry)}
+              onRefreshAll={refreshAll}
+              onNotify={notify}
+            />
+          ) : (
+            <SettingsView
+              settings={settings}
+              breakdown={breakdown}
+              onUpdateSettings={updateSettings}
+              onRefreshAll={refreshAll}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation (Material 3) */}
+      <nav
+        aria-label="Bottom navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 pb-safe bg-white/95 dark:bg-[#161B22]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+      >
+        {navItems.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => {
+                setActiveTab(item.id);
+                if (item.id === 'tools') setToolScreen('hub');
+              }}
+              className={`flex flex-col items-center justify-center h-full transition-colors ${
+                active
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <div
+                className={`px-4 py-1 rounded-full transition-colors ${
+                  active ? 'bg-blue-50 dark:bg-blue-950/70' : ''
+                }`}
+              >
+                {item.icon}
+              </div>
+              <span className="text-[11px] font-medium mt-0.5 tracking-tight">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Media Viewers & Inspectors */}
+      {imageViewer && (
+        <ImageViewerModal
+          images={imageViewer.list}
+          initialId={imageViewer.initialId}
+          onClose={() => setImageViewer(null)}
+          onToggleFavorite={async (entry) => {
+            const updated = await toggleFavorite(entry.id);
+            if (updated) {
+              setImageViewer((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      list: prev.list.map((i) => (i.id === updated.id ? updated : i)),
+                    }
+                  : null
+              );
+              await refreshAll();
+            }
+          }}
+          onShare={handleShareOrDownload}
+          onShowInfo={(entry) => setPropertiesEntry(entry)}
+        />
+      )}
+
+      {videoViewer && (
+        <VideoPlayerModal
+          videos={videoViewer.list}
+          initialId={videoViewer.initialId}
+          onClose={() => setVideoViewer(null)}
+        />
+      )}
+
+      {audioPlayer && (
+        <AudioPlayerBar
+          playlist={audioPlayer.list}
+          currentId={audioPlayer.currentId}
+          onSelectTrack={(id) => setAudioPlayer((p) => (p ? { ...p, currentId: id } : null))}
+          onClose={() => setAudioPlayer(null)}
+        />
+      )}
+
+      {docViewer && (
+        <DocumentViewerModal
+          entry={docViewer}
+          onClose={() => setDocViewer(null)}
+          onSaved={refreshAll}
+        />
+      )}
+
+      {zipViewer && (
+        <ZipViewerModal
+          entry={zipViewer}
+          onClose={() => setZipViewer(null)}
+          onExtract={(entry, selectedPaths) => {
+            setZipViewer(null);
+            setDestState({ kind: 'extract', entry, selectedPaths });
+          }}
+        />
+      )}
+
+      {apkViewer && (
+        <ApkInspectorModal
+          entry={apkViewer}
+          onClose={() => setApkViewer(null)}
+          onDownload={handleShareOrDownload}
+        />
+      )}
+
+      {propertiesEntry && (
+        <FilePropertiesModal
+          entry={propertiesEntry}
+          onClose={() => setPropertiesEntry(null)}
+        />
+      )}
+
+      {destState && (
+        <DestinationPickerModal
+          title={
+            destState.kind === 'copy'
+              ? 'Copy To'
+              : destState.kind === 'move'
+              ? 'Move To'
+              : 'Extract Archive To'
+          }
+          confirmLabel={
+            destState.kind === 'copy'
+              ? 'Copy Here'
+              : destState.kind === 'move'
+              ? 'Move Here'
+              : 'Extract Here'
+          }
+          sdCardEnabled={settings.sdCardEnabled}
+          showHidden={settings.showHidden}
+          excludedFolderIds={destState.kind === 'move' ? new Set(destState.ids) : undefined}
+          onClose={() => setDestState(null)}
+          onConfirm={async (targetParentId, targetVolume) => {
+            const action = destState;
+            setDestState(null);
+            if (action.kind === 'copy') {
+              await runProgressTask('Copying items...', async (onProgress) => {
+                await copyEntries(action.ids, targetParentId, targetVolume, onProgress);
+              });
+              setSelectedIds(new Set());
+              notify('Copy complete.');
+            } else if (action.kind === 'move') {
+              await runProgressTask('Moving items...', async (onProgress) => {
+                await moveEntries(action.ids, targetParentId, targetVolume, onProgress);
+              });
+              setSelectedIds(new Set());
+              notify('Move complete.');
+            } else if (action.kind === 'extract') {
+              await runProgressTask(`Extracting ${action.entry.name}...`, async (onProgress) => {
+                await extractZipArchive(
+                  action.entry,
+                  targetParentId,
+                  targetVolume,
+                  action.selectedPaths,
+                  onProgress
+                );
+              });
+              notify(`Extracted "${action.entry.name}".`);
+            }
+          }}
+        />
+      )}
+
+      {promptState && (
+        <PromptModal
+          title={
+            promptState.kind === 'new_folder'
+              ? 'New Folder'
+              : promptState.kind === 'new_note'
+              ? 'New Text Document'
+              : promptState.kind === 'rename'
+              ? 'Rename Item'
+              : 'Create ZIP Archive'
+          }
+          label={
+            promptState.kind === 'new_folder'
+              ? 'Folder Name'
+              : promptState.kind === 'new_note'
+              ? 'File Name (e.g. notes.md)'
+              : promptState.kind === 'rename'
+              ? 'New Name'
+              : 'Archive Name'
+          }
+          initialValue={
+            promptState.kind === 'rename'
+              ? promptState.entry.name
+              : promptState.kind === 'compress'
+              ? promptState.defaultName
+              : promptState.kind === 'new_note'
+              ? 'Untitled.md'
+              : ''
+          }
+          placeholder={promptState.kind === 'new_folder' ? 'Projects' : ''}
+          confirmLabel={
+            promptState.kind === 'new_folder'
+              ? 'Create'
+              : promptState.kind === 'new_note'
+              ? 'Save File'
+              : promptState.kind === 'rename'
+              ? 'Rename'
+              : 'Compress'
+          }
+          withTextarea={promptState.kind === 'new_note'}
+          textareaLabel="Document Text"
+          onClose={() => setPromptState(null)}
+          onConfirm={async (val, extra) => {
+            if (promptState.kind === 'new_folder') {
+              await createFolder(currentFolderId, volume, val);
+              await refreshAll();
+              notify(`Created folder "${val}".`);
+            } else if (promptState.kind === 'new_note') {
+              await createOrUpdateTextFile({
+                parentId: currentFolderId,
+                volume,
+                name: val,
+                content: extra || '',
+              });
+              await refreshAll();
+              notify(`Created "${val}".`);
+            } else if (promptState.kind === 'rename') {
+              await renameEntry(promptState.entry.id, val);
+              await refreshAll();
+              notify(`Renamed to "${val}".`);
+            } else if (promptState.kind === 'compress') {
+              await runProgressTask('Creating ZIP archive...', async (onProgress) => {
+                await createZipArchive(promptState.ids, val, currentFolderId, volume, onProgress);
+              });
+              setSelectedIds(new Set());
+              notify(`Created archive "${val}".`);
+            }
+          }}
+        />
+      )}
+
+      {/* Background Progress Banner */}
+      {task && (
+        <div className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-80 z-50 p-4 rounded-2xl bg-white dark:bg-[#1E2530] border border-slate-200 dark:border-slate-700 shadow-xl space-y-2">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-800 dark:text-slate-100">
+            <span className="truncate">{task.label}</span>
+            <span className="font-mono-tabular">
+              {Math.round((task.current / task.total) * 100)}%
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-blue-600 transition-all duration-150"
+              style={{ width: `${Math.round((task.current / task.total) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-lg whitespace-nowrap"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
