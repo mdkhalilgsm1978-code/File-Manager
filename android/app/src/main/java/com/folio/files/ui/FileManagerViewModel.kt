@@ -11,6 +11,7 @@ import com.folio.files.data.archive.ZipAndApkEngine
 import com.folio.files.data.db.*
 import com.folio.files.data.preferences.*
 import com.folio.files.data.repository.*
+import com.folio.files.media.BackgroundAudioManager
 import com.folio.files.security.BiometricVaultGate
 import com.folio.files.update.AppReleaseInfo
 import com.folio.files.update.GitHubAppUpdater
@@ -39,7 +40,12 @@ enum class ToolSubScreen {
 
 sealed interface ActiveViewer {
     data class ImageGallery(val items: List<DeviceFileItem>, val initialIndex: Int) : ActiveViewer
-    data class MediaPlayback(val items: List<DeviceFileItem>, val initialIndex: Int, val isVideo: Boolean) : ActiveViewer
+    data class MediaPlayback(
+        val items: List<DeviceFileItem>,
+        val initialIndex: Int,
+        val isVideo: Boolean,
+        val initialPositionMs: Long = 0L
+    ) : ActiveViewer
     data class PdfDocument(val item: DeviceFileItem) : ActiveViewer
     data class TextDocument(val item: DeviceFileItem) : ActiveViewer
     data class ZipArchive(val item: DeviceFileItem) : ActiveViewer
@@ -366,6 +372,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setSelectedPaths(paths: Set<String>) {
+        _uiState.update { it.copy(selectedPaths = paths) }
+    }
+
     fun selectAllOrClear() {
         _uiState.update { st ->
             if (st.selectedPaths.size == st.entries.size) st.copy(selectedPaths = emptySet())
@@ -375,6 +385,37 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearSelection() {
         _uiState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun openBackgroundPlayer(asVideo: Boolean = false) {
+        val bg = BackgroundAudioManager.state.value
+        if (!bg.active || bg.playlist.isEmpty()) return
+        val resumePos = bg.positionMs
+        if (asVideo) {
+            BackgroundAudioManager.stop(getApplication())
+        }
+        _uiState.update {
+            it.copy(
+                activeViewer = ActiveViewer.MediaPlayback(
+                    items = bg.playlist,
+                    initialIndex = bg.currentIndex,
+                    isVideo = asVideo,
+                    initialPositionMs = resumePos
+                )
+            )
+        }
+    }
+
+    fun switchVideoToBackgroundAudio(items: List<DeviceFileItem>, index: Int, positionMs: Long) {
+        _uiState.update { it.copy(activeViewer = null) }
+        BackgroundAudioManager.startPlayback(
+            context = getApplication(),
+            items = items,
+            startIndex = index,
+            startPositionMs = positionMs,
+            isVideoAsAudio = true
+        )
+        showMessage("Playing video audio in background.")
     }
 
     fun openItem(item: DeviceFileItem) {
@@ -402,6 +443,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(activeViewer = ActiveViewer.ImageGallery(imgs, idx)) }
             }
             item.mimeType.startsWith("video/") || ext in videoExts -> {
+                BackgroundAudioManager.stop(getApplication())
                 val vids = list.filter {
                     !it.isDirectory && (it.mimeType.startsWith("video/") || File(it.path).extension.lowercase() in videoExts)
                 }.ifEmpty { listOf(item) }
@@ -413,6 +455,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     !it.isDirectory && (it.mimeType.startsWith("audio/") || File(it.path).extension.lowercase() in audioExts)
                 }.ifEmpty { listOf(item) }
                 val idx = tracks.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                BackgroundAudioManager.startPlayback(
+                    context = getApplication(),
+                    items = tracks,
+                    startIndex = idx,
+                    startPositionMs = 0L,
+                    isVideoAsAudio = false
+                )
                 _uiState.update { it.copy(activeViewer = ActiveViewer.MediaPlayback(tracks, idx, false)) }
             }
             ext == "pdf" -> {

@@ -44,7 +44,9 @@ data class DeviceFileItem(
     val mimeType: String,
     val isHidden: Boolean,
     val contentUri: Uri? = null,
-    val itemCount: Int = 0
+    val itemCount: Int = 0,
+    val previewPath: String? = null,
+    val previewIsVideo: Boolean = false
 )
 
 data class CategoryStat(
@@ -284,6 +286,11 @@ class AndroidStorageRepository(
             .filterKeys { it.isNotEmpty() }
             .map { (folderPath, groupFiles) ->
                 val folderObj = File(folderPath)
+                val previewFile = when (category) {
+                    SmartCategory.IMAGES, SmartCategory.VIDEOS ->
+                        groupFiles.firstOrNull()
+                    else -> null
+                }
                 DeviceFileItem(
                     path = folderPath,
                     name = folderObj.name.ifBlank { "Storage" },
@@ -292,7 +299,9 @@ class AndroidStorageRepository(
                     modifiedAt = groupFiles.maxOfOrNull { it.modifiedAt } ?: folderObj.lastModified(),
                     mimeType = "inode/directory",
                     isHidden = folderObj.name.startsWith("."),
-                    itemCount = groupFiles.size
+                    itemCount = groupFiles.size,
+                    previewPath = previewFile?.path,
+                    previewIsVideo = category == SmartCategory.VIDEOS && previewFile != null
                 )
             }
             .sortedBy { it.name.lowercase() }

@@ -16,17 +16,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -43,6 +41,8 @@ import com.folio.files.data.preferences.ThemeMode
 import com.folio.files.data.preferences.ViewMode
 import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.data.repository.OperationProgress
+import com.folio.files.media.BackgroundAudioManager
+import com.folio.files.media.BackgroundPlaybackState
 import com.folio.files.security.BiometricVaultGate
 import com.folio.files.ui.components.FolioAppBarIcon
 import com.folio.files.ui.screens.*
@@ -140,6 +140,7 @@ class MainActivity : FragmentActivity() {
             val favorites by viewModel.favorites.collectAsState()
             val trash by viewModel.trashEntries.collectAsState()
             val secureItems by viewModel.secureEntries.collectAsState()
+            val bgPlayback by BackgroundAudioManager.state.collectAsState()
 
             val darkTheme = when (state.preferences.themeMode) {
                 ThemeMode.DARK -> true
@@ -245,30 +246,41 @@ class MainActivity : FragmentActivity() {
                     },
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            tonalElevation = 0.dp
-                        ) {
-                            BOTTOM_TABS.forEach { tab ->
-                                val icon = when (tab) {
-                                    BottomNavTab.HOME -> Icons.Outlined.Home
-                                    BottomNavTab.TOOLS -> Icons.Outlined.Build
-                                    BottomNavTab.SETTINGS -> Icons.Outlined.Settings
-                                    BottomNavTab.BROWSE -> Icons.Outlined.Home
-                                }
-                                val selected = state.activeTab == tab ||
-                                    (tab == BottomNavTab.HOME && state.activeTab == BottomNavTab.BROWSE)
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { viewModel.selectTab(tab) },
-                                    icon = { Icon(icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                    )
+                        Column {
+                            if (bgPlayback.active && bgPlayback.currentItem != null && state.activeViewer !is ActiveViewer.MediaPlayback) {
+                                MiniMediaPlayerBar(
+                                    state = bgPlayback,
+                                    onOpen = { viewModel.openBackgroundPlayer(asVideo = false) },
+                                    onTogglePlayPause = { BackgroundAudioManager.togglePlayPause(this@MainActivity) },
+                                    onNext = { BackgroundAudioManager.skipNext(this@MainActivity) },
+                                    onClose = { BackgroundAudioManager.stop(this@MainActivity) }
                                 )
+                            }
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                tonalElevation = 0.dp
+                            ) {
+                                BOTTOM_TABS.forEach { tab ->
+                                    val icon = when (tab) {
+                                        BottomNavTab.HOME -> Icons.Outlined.Home
+                                        BottomNavTab.TOOLS -> Icons.Outlined.Build
+                                        BottomNavTab.SETTINGS -> Icons.Outlined.Settings
+                                        BottomNavTab.BROWSE -> Icons.Outlined.Home
+                                    }
+                                    val selected = state.activeTab == tab ||
+                                        (tab == BottomNavTab.HOME && state.activeTab == BottomNavTab.BROWSE)
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { viewModel.selectTab(tab) },
+                                        icon = { Icon(icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
@@ -317,6 +329,7 @@ class MainActivity : FragmentActivity() {
                                 onCreateNote = viewModel::createTextFile,
                                 onOpenItem = viewModel::openItem,
                                 onToggleSelect = viewModel::toggleSelection,
+                                onSetSelectedPaths = viewModel::setSelectedPaths,
                                 onSelectAllOrClear = viewModel::selectAllOrClear,
                                 onRenameItem = viewModel::renameItem,
                                 onCopyPaths = { paths -> pendingCopyOrMove = false to paths },
@@ -422,9 +435,11 @@ class MainActivity : FragmentActivity() {
                     )
                 }
 
+                val favPaths = remember(favorites) { favorites.map { it.path }.toSet() }
                 state.activeViewer?.let { viewer ->
                     ViewerHost(
                         viewer = viewer,
+                        favoritePaths = favPaths,
                         onClose = viewModel::closeViewer,
                         onSaveText = { item, text ->
                             File(item.path).writeText(text)
@@ -438,6 +453,14 @@ class MainActivity : FragmentActivity() {
                         },
                         onShare = { item ->
                             viewModel.repo.shareFile(File(item.path), item.mimeType)
+                        },
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onDeleteItem = { item ->
+                            viewModel.deleteToTrash(listOf(item.path))
+                        },
+                        onSwitchVideoToBackgroundAudio = viewModel::switchVideoToBackgroundAudio,
+                        onSwitchBackgroundAudioToVideo = {
+                            viewModel.openBackgroundPlayer(asVideo = true)
                         }
                     )
                 }
@@ -555,6 +578,86 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniMediaPlayerBar(
+    state: BackgroundPlaybackState,
+    onOpen: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit
+) {
+    val current = state.currentItem ?: return
+    val progress = if (state.durationMs > 0L) {
+        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 3.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(2.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (state.isVideoAsAudio) Icons.Outlined.Headset else Icons.Outlined.MusicNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = current.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (state.isVideoAsAudio) "Video playing as background audio" else "Playing in background",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+                IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play"
+                    )
+                }
+                if (state.playlist.size > 1) {
+                    IconButton(onClick = onNext, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Outlined.SkipNext, contentDescription = "Next")
+                    }
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Stop")
                 }
             }
         }
