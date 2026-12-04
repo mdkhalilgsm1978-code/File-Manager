@@ -38,6 +38,7 @@ import java.io.File
 class MainActivity : FragmentActivity() {
 
     private val viewModel: FileManagerViewModel by viewModels()
+    private var hasPermissionState by mutableStateOf(false)
 
     private fun hasStorageAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -50,6 +51,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        hasPermissionState = hasStorageAccess()
         viewModel.refreshAll()
     }
 
@@ -57,6 +59,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        hasPermissionState = hasStorageAccess()
 
         setContent {
             val state by viewModel.uiState.collectAsState()
@@ -79,7 +82,10 @@ class MainActivity : FragmentActivity() {
 
             val legacyPermLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
-            ) { viewModel.refreshAll() }
+            ) {
+                hasPermissionState = hasStorageAccess()
+                viewModel.refreshAll()
+            }
 
             val requestPermissionsAction = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -141,7 +147,7 @@ class MainActivity : FragmentActivity() {
                             BottomNavTab.HOME -> HomeScreen(
                                 volumes = state.volumes,
                                 recents = recents,
-                                hasStoragePermission = hasStorageAccess(),
+                                hasStoragePermission = hasPermissionState,
                                 onRequestPermission = requestPermissionsAction,
                                 onOpenVolume = viewModel::selectVolume,
                                 onOpenCategory = viewModel::openSmartCategory,
