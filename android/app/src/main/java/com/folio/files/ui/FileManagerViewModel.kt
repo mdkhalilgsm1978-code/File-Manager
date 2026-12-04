@@ -15,6 +15,7 @@ import com.folio.files.security.BiometricVaultGate
 import com.folio.files.update.AppReleaseInfo
 import com.folio.files.update.GitHubAppUpdater
 import com.folio.files.update.UpdateDownloadState
+import com.folio.files.update.UpdateInstallEvent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
@@ -100,6 +101,29 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     init {
         refreshAll()
         checkForAppUpdates(silent = true)
+        viewModelScope.launch {
+            GitHubAppUpdater.installEvents.collect { event ->
+                when (event) {
+                    UpdateInstallEvent.AwaitingUserConfirmation -> {
+                        _uiState.update { it.copy(updateDownloadState = UpdateDownloadState.Applying) }
+                    }
+                    UpdateInstallEvent.Succeeded -> {
+                        _uiState.update {
+                            it.copy(
+                                availableUpdate = null,
+                                updateDownloadState = UpdateDownloadState.Idle
+                            )
+                        }
+                        showMessage("Folio Files updated successfully.")
+                    }
+                    is UpdateInstallEvent.Failed -> {
+                        _uiState.update {
+                            it.copy(updateDownloadState = UpdateDownloadState.Error(event.message))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun clearMessage() {
@@ -687,16 +711,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun startInAppUpdate(context: Context) {
         val release = _uiState.value.availableUpdate ?: return
         val currentDl = _uiState.value.updateDownloadState
-
-        if (currentDl is UpdateDownloadState.ReadyToInstall && currentDl.apkFile.exists()) {
-            if (!GitHubAppUpdater.canInstallPackages(context)) {
-                setPendingInstallAfterPermission(true)
-                context.startActivity(GitHubAppUpdater.buildInstallPermissionIntent(context))
-                showMessage("Allow 'Install unknown apps' to finish updating.")
-                return
-            }
-            setPendingInstallAfterPermission(false)
-            GitHubAppUpdater.launchInAppInstaller(context, currentDl.apkFile)
+        if (currentDl is UpdateDownloadState.Downloading || currentDl is UpdateDownloadState.Applying) {
             return
         }
 
@@ -710,11 +725,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         setPendingInstallAfterPermission(false)
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
-            GitHubAppUpdater.downloadApk(context.applicationContext, release).collect { dlState ->
+            GitHubAppUpdater.downloadAndApplyUpdate(context.applicationContext, release).collect { dlState ->
                 _uiState.update { it.copy(updateDownloadState = dlState) }
-                if (dlState is UpdateDownloadState.ReadyToInstall) {
-                    GitHubAppUpdater.launchInAppInstaller(context, dlState.apkFile)
-                }
             }
         }
     }

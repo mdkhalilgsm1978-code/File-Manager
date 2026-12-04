@@ -1,14 +1,18 @@
 package com.folio.files.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.folio.files.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -31,11 +35,31 @@ data class AppReleaseInfo(
 sealed interface UpdateDownloadState {
     data object Idle : UpdateDownloadState
     data class Downloading(val percent: Int, val downloadedBytes: Long, val totalBytes: Long) : UpdateDownloadState
-    data class ReadyToInstall(val apkFile: File) : UpdateDownloadState
+    data object Applying : UpdateDownloadState
     data class Error(val message: String) : UpdateDownloadState
 }
 
+sealed interface UpdateInstallEvent {
+    data object AwaitingUserConfirmation : UpdateInstallEvent
+    data object Succeeded : UpdateInstallEvent
+    data class Failed(val message: String) : UpdateInstallEvent
+}
+
 object GitHubAppUpdater {
+
+    const val ACTION_INSTALL_RESULT = "com.folio.files.action.UPDATE_INSTALL_RESULT"
+
+    private val _installEvents = MutableSharedFlow<UpdateInstallEvent>(extraBufferCapacity = 8)
+    val installEvents: SharedFlow<UpdateInstallEvent> = _installEvents.asSharedFlow()
+
+    fun notifyInstallEvent(event: UpdateInstallEvent) {
+        _installEvents.tryEmit(event)
+    }
+
+    fun clearPendingApkCache(context: Context) {
+        val updatesDir = File(context.cacheDir, "updates")
+        updatesDir.listFiles()?.forEach { it.delete() }
+    }
 
     fun isNewerVersion(remoteVersion: String, currentVersion: String = BuildConfig.VERSION_NAME): Boolean {
         val rParts = remoteVersion.trimStart('v', 'V').split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
@@ -48,6 +72,60 @@ object GitHubAppUpdater {
             if (r < c) return false
         }
         return false
+    }
+
+    fun formatReleaseNotes(rawBody: String): String {
+        val markdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]+\)""")
+        val urlRegex = Regex("""https?://\S+""")
+        val mentionRegex = Regex("""(?:\s+by\s+)?@[A-Za-z0-9-]+""")
+        val commitTypeRegex = Regex("""^(feat|fix|chore|ci|ui|refactor|docs|perf|style|build)(\([^)]+\))?:\s*""", RegexOption.IGNORE_CASE)
+        val trailingHashRegex = Regex("""\s*\([0-9a-f]{6,10}\)\s*$""", RegexOption.IGNORE_CASE)
+
+        val seen = LinkedHashSet<String>()
+        val formatted = ArrayList<String>()
+
+        for (rawLine in rawBody.lineSequence()) {
+            var line = rawLine.trim()
+            if (line.isBlank()) continue
+
+            val strippedHeader = line.trimStart('#', '*', '-', '•', ' ').trim()
+            val lower = strippedHeader.lowercase()
+            if (lower.startsWith("what's changed") ||
+                lower.startsWith("what's new") ||
+                lower.startsWith("full changelog") ||
+                lower.startsWith("new contributors") ||
+                lower.startsWith("merge pull request") ||
+                lower.startsWith("merge branch") ||
+                lower.startsWith("wip")
+            ) {
+                continue
+            }
+
+            line = line.trimStart('-', '*', '•', ' ').trim()
+            line = markdownLinkRegex.replace(line, "$1")
+            line = line.replace(Regex("""\s+in\s+https?://\S+""", RegexOption.IGNORE_CASE), "")
+            line = urlRegex.replace(line, "")
+            line = mentionRegex.replace(line, "")
+            line = trailingHashRegex.replace(line, "")
+            line = commitTypeRegex.replace(line, "")
+            line = line.replace(Regex("""\s{2,}"""), " ").trim(' ', '.', ',', ';', ':')
+
+            if (line.length < 4) continue
+
+            val normalized = line.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+            }
+            if (seen.add(normalized.lowercase())) {
+                formatted.add("• $normalized")
+                if (formatted.size >= 6) break
+            }
+        }
+
+        return if (formatted.isNotEmpty()) {
+            formatted.joinToString("\n")
+        } else {
+            "• Performance improvements and bug fixes."
+        }
     }
 
     suspend fun checkLatestRelease(repo: String = BuildConfig.GITHUB_REPO): Result<AppReleaseInfo?> =
@@ -103,7 +181,7 @@ object GitHubAppUpdater {
                         tagName = tagName,
                         versionName = versionName,
                         title = json.optString("name", tagName),
-                        releaseNotes = json.optString("body", "").ifBlank { "New update ready to install." },
+                        releaseNotes = formatReleaseNotes(json.optString("body", "")),
                         apkDownloadUrl = chosenUrl,
                         apkName = chosenName,
                         apkSizeBytes = chosenSize
@@ -114,12 +192,13 @@ object GitHubAppUpdater {
             }
         }
 
-    fun downloadApk(context: Context, release: AppReleaseInfo): Flow<UpdateDownloadState> = flow {
-        try {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            updatesDir.listFiles()?.forEach { it.delete() }
-            val targetApk = File(updatesDir, release.apkName.ifBlank { "update.apk" })
+    fun downloadAndApplyUpdate(context: Context, release: AppReleaseInfo): Flow<UpdateDownloadState> = flow {
+        val appContext = context.applicationContext
+        val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+        clearPendingApkCache(appContext)
+        val targetApk = File(updatesDir, release.apkName.ifBlank { "update.apk" })
 
+        try {
             val url = URL(release.apkDownloadUrl)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
@@ -128,44 +207,93 @@ object GitHubAppUpdater {
                 setRequestProperty("User-Agent", "FolioFiles-Android/${BuildConfig.VERSION_NAME}")
             }
 
-            conn.connect()
-            if (conn.responseCode !in 200..299) {
-                emit(UpdateDownloadState.Error("Download failed (HTTP ${conn.responseCode})"))
-                return@flow
-            }
+            try {
+                conn.connect()
+                if (conn.responseCode !in 200..299) {
+                    emit(UpdateDownloadState.Error("Download failed (HTTP ${conn.responseCode})"))
+                    return@flow
+                }
 
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.apkSizeBytes
-            var downloaded = 0L
-            var lastPct = -1
+                val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.apkSizeBytes
+                var downloaded = 0L
+                var lastPct = -1
 
-            conn.inputStream.use { input ->
-                FileOutputStream(targetApk).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val pct = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
-                        if (pct != lastPct) {
-                            lastPct = pct
-                            emit(UpdateDownloadState.Downloading(pct, downloaded, total))
+                emit(UpdateDownloadState.Downloading(0, 0L, total))
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(targetApk).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val pct = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                emit(UpdateDownloadState.Downloading(pct, downloaded, total))
+                            }
                         }
                     }
                 }
+            } finally {
+                conn.disconnect()
             }
-            conn.disconnect()
 
             if (!targetApk.exists() || targetApk.length() == 0L) {
-                emit(UpdateDownloadState.Error("Downloaded APK file is empty."))
+                emit(UpdateDownloadState.Error("Downloaded update package is empty."))
                 return@flow
             }
 
-            emit(UpdateDownloadState.ReadyToInstall(targetApk))
+            emit(UpdateDownloadState.Applying)
+            installWithPackageInstaller(appContext, targetApk)
         } catch (t: Throwable) {
-            emit(UpdateDownloadState.Error(t.message ?: "Update download failed"))
+            targetApk.delete()
+            emit(UpdateDownloadState.Error(t.message ?: "Unable to apply update."))
         }
     }.flowOn(Dispatchers.IO)
+
+    private fun installWithPackageInstaller(appContext: Context, apkFile: File) {
+        val installer = appContext.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(appContext.packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                setRequestUpdateOwnership(true)
+            }
+        }
+
+        val sessionId = installer.createSession(params)
+        var session: PackageInstaller.Session? = null
+        try {
+            session = installer.openSession(sessionId)
+            session.openWrite("base.apk", 0, apkFile.length()).use { out ->
+                apkFile.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 32 * 1024)
+                }
+                session.fsync(out)
+            }
+
+            val receiverIntent = Intent(appContext, UpdateInstallReceiver::class.java).apply {
+                action = ACTION_INSTALL_RESULT
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getBroadcast(appContext, sessionId, receiverIntent, flags)
+            session.commit(pendingIntent.intentSender)
+            apkFile.delete()
+        } catch (t: Throwable) {
+            runCatching { session?.abandon() }
+            throw t
+        } finally {
+            runCatching { session?.close() }
+        }
+    }
 
     fun canInstallPackages(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -180,13 +308,5 @@ object GitHubAppUpdater {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-    fun launchInAppInstaller(context: Context, apkFile: File) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
 }
+

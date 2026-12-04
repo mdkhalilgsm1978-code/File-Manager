@@ -67,6 +67,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return false;
   };
 
+  const formatReleaseNotes = (rawBody: string): string => {
+    const seen = new Set<string>();
+    const formatted: string[] = [];
+
+    for (const rawLine of rawBody.split(/\r?\n/)) {
+      let line = rawLine.trim();
+      if (!line) continue;
+
+      const strippedHeader = line.replace(/^[#*•\-\s]+/, '').trim();
+      const lower = strippedHeader.toLowerCase();
+      if (
+        lower.startsWith("what's changed") ||
+        lower.startsWith("what's new") ||
+        lower.startsWith('full changelog') ||
+        lower.startsWith('new contributors') ||
+        lower.startsWith('merge pull request') ||
+        lower.startsWith('merge branch') ||
+        lower.startsWith('wip')
+      ) {
+        continue;
+      }
+
+      line = line
+        .replace(/^[-*•\s]+/, '')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/\s+in\s+https?:\/\/\S+/gi, '')
+        .replace(/https?:\/\/\S+/g, '')
+        .replace(/(?:\s+by\s+)?@[A-Za-z0-9-]+/g, '')
+        .replace(/\s*\([0-9a-f]{6,10}\)\s*$/i, '')
+        .replace(/^(feat|fix|chore|ci|ui|refactor|docs|perf|style|build)(\([^)]+\))?:\s*/i, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/^[\s.,;:]+|[\s.,;:]+$/g, '');
+
+      if (line.length < 4) continue;
+      const normalized = line.charAt(0).toUpperCase() + line.slice(1);
+      const key = normalized.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        formatted.push(`• ${normalized}`);
+        if (formatted.length >= 6) break;
+      }
+    }
+
+    return formatted.length > 0 ? formatted.join('\n') : '• Performance improvements and bug fixes.';
+  };
+
   const handleCheckUpdates = async () => {
     const cleanRepo = (settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles')
       .trim()
@@ -105,7 +151,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       setLatestRelease({
         tagName,
-        notes: String(data.body || 'New release available.'),
+        notes: formatReleaseNotes(String(data.body || '')),
         apkName: apkAsset?.name ?? null,
         apkUrl: apkAsset?.browser_download_url ?? null,
         apkSize: Number(apkAsset?.size || 0),
@@ -452,9 +498,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </a>
               )}
             </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-4">
-              {latestRelease.notes}
-            </p>
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                What&apos;s New
+              </p>
+              <p className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                {latestRelease.notes}
+              </p>
+            </div>
           </div>
         )}
       </section>

@@ -23,6 +23,13 @@ android {
     }
 
     signingConfigs {
+        create("sharedDebug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "PKCS12"
+        }
         create("ciRelease") {
             val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
             if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
@@ -42,7 +49,7 @@ android {
             signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
                 signingConfigs.getByName("ciRelease")
             } else {
-                signingConfigs.getByName("debug")
+                signingConfigs.getByName("sharedDebug")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

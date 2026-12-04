@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -60,7 +62,7 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=${TAG#v}" >> "$GITHUB_ENV"
 
-      - name: Configure Optional Release Keystore
+      - name: Configure Signing Keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -73,6 +75,8 @@ jobs:
             echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_VAL" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          else
+            keytool -list -keystore android/app/debug.keystore -storepass android -storetype PKCS12 >/dev/null
           fi
 
       - name: Build Release APK
@@ -84,7 +88,7 @@ jobs:
             -PGITHUB_REPO="${{ github.repository }}" \
             --no-daemon --stacktrace
 
-      - name: Prepare Release APK
+      - name: Prepare Release APK & Notes
         run: |
           mkdir -p release-apks
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
@@ -94,11 +98,33 @@ jobs:
           fi
           ls -lh release-apks/
 
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          {
+            echo "What's new in $RELEASE_TAG:"
+            if [ -n "$PREV_TAG" ]; then
+              RAW_NOTES=$(git log "$PREV_TAG..HEAD" --no-merges --pretty=format:"%s")
+            else
+              RAW_NOTES=$(git log -n 5 --no-merges --pretty=format:"%s")
+            fi
+            CLEAN_NOTES=$(printf "%s\n" "$RAW_NOTES" \
+              | sed -E 's/^(feat|fix|chore|ci|refactor|docs|style|perf)(\([^)]*\))?:\s*//I' \
+              | { grep -viE '^(merge |update |wip$|minor)' || true; } \
+              | awk 'NF && !seen[$0]++' \
+              | head -n 6 \
+              | sed 's/^/• /')
+            if [ -n "$CLEAN_NOTES" ]; then
+              printf "%s\n" "$CLEAN_NOTES"
+            else
+              echo "• Stability improvements, performance enhancements, and bug fixes."
+            fi
+          } > /tmp/release_notes.md
+          cat /tmp/release_notes.md
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$RELEASE_TAG" release-apks/FolioFiles-release.apk \
             --title "Folio Files $RELEASE_TAG" \
-            --generate-notes \
+            --notes-file /tmp/release_notes.md \
             || gh release upload "$RELEASE_TAG" release-apks/FolioFiles-release.apk --clobber

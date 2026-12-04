@@ -19,6 +19,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
@@ -443,11 +444,10 @@ class MainActivity : FragmentActivity() {
 
                 state.availableUpdate?.let { update ->
                     val dlState = state.updateDownloadState
+                    val isBusy = dlState is UpdateDownloadState.Downloading || dlState is UpdateDownloadState.Applying
                     AlertDialog(
                         onDismissRequest = {
-                            if (dlState !is UpdateDownloadState.Downloading) {
-                                viewModel.dismissUpdatePrompt()
-                            }
+                            if (!isBusy) viewModel.dismissUpdatePrompt()
                         },
                         icon = { Icon(Icons.Outlined.SystemUpdate, contentDescription = null) },
                         title = {
@@ -463,15 +463,30 @@ class MainActivity : FragmentActivity() {
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(max = 160.dp)
-                                        .verticalScroll(rememberScrollState())
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = update.releaseNotes,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .padding(12.dp)
+                                            .heightIn(max = 170.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "What's New",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = update.releaseNotes,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                                 when (dlState) {
                                     is UpdateDownloadState.Downloading -> {
@@ -481,18 +496,21 @@ class MainActivity : FragmentActivity() {
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                             Text(
-                                                text = "Downloading inside app: ${dlState.percent}% (${formatBytes(dlState.downloadedBytes)} / ${formatBytes(dlState.totalBytes)})",
+                                                text = "Downloading update: ${dlState.percent}% (${formatBytes(dlState.downloadedBytes)} / ${formatBytes(dlState.totalBytes)})",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }
-                                    is UpdateDownloadState.ReadyToInstall -> {
-                                        Text(
-                                            text = "Update package ready. Tap Install Update to apply.",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                    UpdateDownloadState.Applying -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            Text(
+                                                text = "Applying update inside Folio Files...",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                     is UpdateDownloadState.Error -> {
                                         Text(
@@ -512,9 +530,9 @@ class MainActivity : FragmentActivity() {
                                         Text("Downloading...")
                                     }
                                 }
-                                is UpdateDownloadState.ReadyToInstall -> {
-                                    Button(onClick = { viewModel.startInAppUpdate(this@MainActivity) }) {
-                                        Text("Install Update")
+                                UpdateDownloadState.Applying -> {
+                                    TextButton(onClick = {}, enabled = false) {
+                                        Text("Applying...")
                                     }
                                 }
                                 is UpdateDownloadState.Error -> {
@@ -530,7 +548,7 @@ class MainActivity : FragmentActivity() {
                             }
                         },
                         dismissButton = {
-                            if (dlState !is UpdateDownloadState.Downloading) {
+                            if (!isBusy) {
                                 TextButton(onClick = viewModel::dismissUpdatePrompt) {
                                     Text("Later")
                                 }
