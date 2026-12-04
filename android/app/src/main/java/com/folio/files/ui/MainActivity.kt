@@ -140,7 +140,7 @@ class MainActivity : FragmentActivity() {
 
             val colorScheme = if (darkTheme) FolioDarkColors else FolioLightColors
             val view = LocalView.current
-            SideEffect {
+            DisposableEffect(darkTheme) {
                 enableEdgeToEdge(
                     statusBarStyle = if (darkTheme) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -157,6 +157,7 @@ class MainActivity : FragmentActivity() {
                     isAppearanceLightStatusBars = !darkTheme
                     isAppearanceLightNavigationBars = !darkTheme
                 }
+                onDispose {}
             }
 
             val legacyPermLauncher = rememberLauncherForActivityResult(
