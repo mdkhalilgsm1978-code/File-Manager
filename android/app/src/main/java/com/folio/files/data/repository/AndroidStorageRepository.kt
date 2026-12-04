@@ -2,6 +2,7 @@ package com.folio.files.data.repository
 
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -9,7 +10,9 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import com.folio.files.data.db.FileMetadataDao
+import com.folio.files.data.db.SecureVaultEntity
 import com.folio.files.data.db.TrashEntryEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -39,10 +42,28 @@ data class DeviceFileItem(
     val contentUri: Uri? = null
 )
 
+data class CategoryBreakdown(
+    val label: String,
+    val bytes: Long,
+    val count: Int
+)
+
+data class StorageBreakdownSummary(
+    val totalVolumeBytes: Long,
+    val usedVolumeBytes: Long,
+    val categories: List<CategoryBreakdown>,
+    val largestFiles: List<DeviceFileItem>,
+    val cacheBytes: Long
+)
+
 sealed interface OperationProgress {
     data class Running(val processed: Int, val total: Int, val currentFile: String) : OperationProgress
     data object Completed : OperationProgress
     data class Failed(val message: String) : OperationProgress
+}
+
+enum class SmartCategory {
+    IMAGES, VIDEOS, AUDIO, DOCUMENTS, DOWNLOADS, APK, ARCHIVES, RECENT, LARGE, FAVORITES
 }
 
 class AndroidStorageRepository(
@@ -58,15 +79,17 @@ class AndroidStorageRepository(
     fun getAvailableVolumes(): List<StorageVolumeInfo> {
         val volumes = mutableListOf<StorageVolumeInfo>()
         val internalRoot = Environment.getExternalStorageDirectory()
-        val internalStat = StatFs(internalRoot.absolutePath)
-        volumes += StorageVolumeInfo(
-            id = "internal",
-            label = "Internal Storage",
-            rootPath = internalRoot.absolutePath,
-            totalBytes = internalStat.totalBytes,
-            freeBytes = internalStat.availableBytes,
-            isRemovable = false
-        )
+        if (internalRoot.exists()) {
+            val internalStat = StatFs(internalRoot.absolutePath)
+            volumes += StorageVolumeInfo(
+                id = "internal",
+                label = "Internal Storage",
+                rootPath = internalRoot.absolutePath,
+                totalBytes = internalStat.totalBytes,
+                freeBytes = internalStat.availableBytes,
+                isRemovable = false
+            )
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val sm = context.getSystemService(StorageManager::class.java)
@@ -88,6 +111,21 @@ class AndroidStorageRepository(
         return volumes
     }
 
+    private fun File.toDeviceFileItem(): DeviceFileItem {
+        val ext = extension.lowercase()
+        val mime = if (isDirectory) "inode/directory"
+        else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        return DeviceFileItem(
+            path = absolutePath,
+            name = name,
+            isDirectory = isDirectory,
+            sizeBytes = if (isDirectory) 0L else length(),
+            modifiedAt = lastModified(),
+            mimeType = mime,
+            isHidden = isHidden || name.startsWith(".")
+        )
+    }
+
     suspend fun listDirectory(path: String, showHidden: Boolean): List<DeviceFileItem> =
         withContext(Dispatchers.IO) {
             val dir = File(path)
@@ -103,29 +141,109 @@ class AndroidStorageRepository(
                         canonical != trashCanonical &&
                         (showHidden || !file.name.startsWith("."))
                 }
-                .map { file ->
-                    val ext = file.extension.lowercase()
-                    val mime = if (file.isDirectory) "inode/directory"
-                    else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                        ?: "application/octet-stream"
-                    DeviceFileItem(
-                        path = file.absolutePath,
-                        name = file.name,
-                        isDirectory = file.isDirectory,
-                        sizeBytes = if (file.isDirectory) 0L else file.length(),
-                        modifiedAt = file.lastModified(),
-                        mimeType = mime,
-                        isHidden = file.isHidden || file.name.startsWith(".")
-                    )
-                }
+                .map { it.toDeviceFileItem() }
                 .sortedWith(compareBy<DeviceFileItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
                 .toList()
         }
 
-    suspend fun queryMediaCategory(
-        collectionUri: Uri,
-        mimeFilterPrefix: String? = null
+    suspend fun searchFiles(rootPath: String, query: String, showHidden: Boolean): List<DeviceFileItem> =
+        withContext(Dispatchers.IO) {
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) return@withContext emptyList()
+            val root = File(rootPath)
+            if (!root.exists()) return@withContext emptyList()
+
+            val vaultCanonical = vaultDir.canonicalPath
+            val trashCanonical = trashDir.canonicalPath
+            val results = mutableListOf<DeviceFileItem>()
+
+            root.walkTopDown()
+                .onEnter { dir ->
+                    val c = dir.canonicalPath
+                    c != vaultCanonical &&
+                        c != trashCanonical &&
+                        dir.name != "Android" &&
+                        (showHidden || !dir.name.startsWith("."))
+                }
+                .filter { file ->
+                    file.canonicalPath != root.canonicalPath &&
+                        (showHidden || !file.name.startsWith(".")) &&
+                        file.name.lowercase().contains(q)
+                }
+                .take(250)
+                .forEach { results += it.toDeviceFileItem() }
+
+            results
+        }
+
+    suspend fun querySmartCategory(
+        category: SmartCategory,
+        showHidden: Boolean
     ): List<DeviceFileItem> = withContext(Dispatchers.IO) {
+        when (category) {
+            SmartCategory.IMAGES -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, showHidden)
+            SmartCategory.VIDEOS -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, showHidden)
+            SmartCategory.AUDIO -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, showHidden)
+            SmartCategory.DOWNLOADS -> {
+                val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                listDirectory(dlDir.absolutePath, showHidden).filter { !it.isDirectory }
+            }
+            SmartCategory.DOCUMENTS -> queryByExtensions(
+                setOf("pdf", "doc", "docx", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv", "json"),
+                showHidden
+            )
+            SmartCategory.APK -> queryByExtensions(setOf("apk"), showHidden)
+            SmartCategory.ARCHIVES -> queryByExtensions(setOf("zip", "rar", "7z", "tar", "gz"), showHidden)
+            SmartCategory.RECENT -> {
+                val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+                walkVisibleFiles(showHidden)
+                    .filter { it.modifiedAt >= cutoff }
+                    .sortedByDescending { it.modifiedAt }
+                    .take(150)
+            }
+            SmartCategory.LARGE -> {
+                val minBytes = 25L * 1024 * 1024
+                walkVisibleFiles(showHidden)
+                    .filter { it.sizeBytes >= minBytes }
+                    .sortedByDescending { it.sizeBytes }
+                    .take(150)
+            }
+            SmartCategory.FAVORITES -> emptyList()
+        }
+    }
+
+    private fun queryByExtensions(extensions: Set<String>, showHidden: Boolean): List<DeviceFileItem> =
+        walkVisibleFiles(showHidden)
+            .filter { File(it.path).extension.lowercase() in extensions }
+            .sortedByDescending { it.modifiedAt }
+
+    private fun walkVisibleFiles(showHidden: Boolean): List<DeviceFileItem> {
+        val root = Environment.getExternalStorageDirectory()
+        if (!root.exists()) return emptyList()
+        val vaultCanonical = vaultDir.canonicalPath
+        val trashCanonical = trashDir.canonicalPath
+        val seen = HashSet<String>()
+        val items = mutableListOf<DeviceFileItem>()
+
+        root.walkTopDown()
+            .onEnter { dir ->
+                val c = dir.canonicalPath
+                c != vaultCanonical &&
+                    c != trashCanonical &&
+                    dir.name != "Android" &&
+                    (showHidden || !dir.name.startsWith("."))
+            }
+            .filter { file ->
+                !file.isDirectory &&
+                    (showHidden || !file.name.startsWith(".")) &&
+                    seen.add(file.absolutePath)
+            }
+            .forEach { items += it.toDeviceFileItem() }
+
+        return items
+    }
+
+    private fun queryMediaStore(collectionUri: Uri, showHidden: Boolean): List<DeviceFileItem> {
         val seenPaths = HashSet<String>()
         val results = mutableListOf<DeviceFileItem>()
         val vaultCanonical = vaultDir.canonicalPath
@@ -157,25 +275,53 @@ class AndroidStorageRepository(
             while (cursor.moveToNext()) {
                 val path = cursor.getString(dataCol) ?: continue
                 if (path.startsWith(vaultCanonical) || path.startsWith(trashCanonical)) continue
-                if (!seenPaths.add(path)) continue // Enforce zero duplicate file entries
-
-                val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
-                if (mimeFilterPrefix != null && !mime.startsWith(mimeFilterPrefix)) continue
+                val fileObj = File(path)
+                if (!fileObj.exists()) continue
+                if (!showHidden && fileObj.name.startsWith(".")) continue
+                if (!seenPaths.add(path)) continue
 
                 val id = cursor.getLong(idCol)
                 results += DeviceFileItem(
                     path = path,
-                    name = cursor.getString(nameCol) ?: File(path).name,
+                    name = cursor.getString(nameCol) ?: fileObj.name,
                     isDirectory = false,
                     sizeBytes = cursor.getLong(sizeCol),
                     modifiedAt = cursor.getLong(dateCol) * 1000L,
-                    mimeType = mime,
-                    isHidden = File(path).name.startsWith("."),
+                    mimeType = cursor.getString(mimeCol) ?: "application/octet-stream",
+                    isHidden = fileObj.name.startsWith("."),
                     contentUri = ContentUris.withAppendedId(collectionUri, id)
                 )
             }
         }
-        results
+        return results
+    }
+
+    suspend fun createFolder(parentPath: String, name: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = File(parentPath, name.trim())
+            if (target.exists()) error("A folder or file named \"$name\" already exists.")
+            if (!target.mkdirs()) error("Could not create folder. Check storage permissions.")
+            target
+        }
+    }
+
+    suspend fun createTextFile(parentPath: String, name: String, content: String): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val target = File(parentPath, name.trim())
+                target.writeText(content)
+                target
+            }
+        }
+
+    suspend fun renameFile(path: String, newName: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val src = File(path)
+            val dst = File(src.parentFile, newName.trim())
+            if (dst.exists()) error("\"$newName\" already exists.")
+            if (!src.renameTo(dst)) error("Rename failed.")
+            dst
+        }
     }
 
     fun copyFilesWithProgress(sources: List<File>, destDir: File): Flow<OperationProgress> = flow {
@@ -193,10 +339,29 @@ class AndroidStorageRepository(
         }
     }.flowOn(Dispatchers.IO)
 
+    fun moveFilesWithProgress(sources: List<File>, destDir: File): Flow<OperationProgress> = flow {
+        try {
+            val total = sources.size.coerceAtLeast(1)
+            sources.forEachIndexed { index, src ->
+                emit(OperationProgress.Running(index, total, src.name))
+                val target = File(destDir, src.name)
+                if (!src.renameTo(target)) {
+                    if (src.isDirectory) src.copyRecursively(target, overwrite = false)
+                    else src.copyTo(target, overwrite = false)
+                    src.deleteRecursively()
+                }
+            }
+            emit(OperationProgress.Completed)
+        } catch (t: Throwable) {
+            emit(OperationProgress.Failed(t.message ?: "Move operation failed"))
+        }
+    }.flowOn(Dispatchers.IO)
+
     suspend fun moveToTrash(files: List<File>): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             for (src in files) {
                 val dest = File(trashDir, "${UUID.randomUUID()}_${src.name}")
+                val size = if (src.isDirectory) 0L else src.length()
                 if (!src.renameTo(dest)) {
                     src.copyRecursively(dest, overwrite = true)
                     src.deleteRecursively()
@@ -206,7 +371,7 @@ class AndroidStorageRepository(
                         trashPath = dest.absolutePath,
                         originalPath = src.absolutePath,
                         name = src.name,
-                        sizeBytes = if (dest.isDirectory) 0L else dest.length()
+                        sizeBytes = size
                     )
                 )
             }
@@ -224,5 +389,133 @@ class AndroidStorageRepository(
             }
             dao.deleteTrashRecord(entry.trashPath)
         }
+    }
+
+    suspend fun deletePermanently(entry: TrashEntryEntity): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            File(entry.trashPath).deleteRecursively()
+            dao.deleteTrashRecord(entry.trashPath)
+        }
+    }
+
+    suspend fun emptyTrash(entries: List<TrashEntryEntity>) = withContext(Dispatchers.IO) {
+        entries.forEach {
+            File(it.trashPath).deleteRecursively()
+            dao.deleteTrashRecord(it.trashPath)
+        }
+    }
+
+    suspend fun moveToSecureVault(files: List<File>): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            for (src in files) {
+                if (src.isDirectory) continue
+                val vaultName = "${UUID.randomUUID()}.vault"
+                val dst = File(vaultDir, vaultName)
+                val size = src.length()
+                val mime = src.toDeviceFileItem().mimeType
+                if (!src.renameTo(dst)) {
+                    src.copyTo(dst, overwrite = true)
+                    src.delete()
+                }
+                dao.insertSecureRecord(
+                    SecureVaultEntity(
+                        vaultFileName = vaultName,
+                        originalName = src.name,
+                        originalPath = src.absolutePath,
+                        mimeType = mime,
+                        sizeBytes = size
+                    )
+                )
+            }
+        }
+    }
+
+    fun getVaultFile(vaultFileName: String): File = File(vaultDir, vaultFileName)
+
+    suspend fun restoreFromSecureVault(entry: SecureVaultEntity): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val src = File(vaultDir, entry.vaultFileName)
+                val dst = File(entry.originalPath)
+                dst.parentFile?.mkdirs()
+                if (!src.renameTo(dst)) {
+                    src.copyTo(dst, overwrite = true)
+                    src.delete()
+                }
+                dao.deleteSecureRecord(entry.vaultFileName)
+            }
+        }
+
+    suspend fun deleteFromSecureVault(entry: SecureVaultEntity): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                File(vaultDir, entry.vaultFileName).delete()
+                dao.deleteSecureRecord(entry.vaultFileName)
+            }
+        }
+
+    suspend fun computeStorageBreakdown(): StorageBreakdownSummary = withContext(Dispatchers.IO) {
+        val root = Environment.getExternalStorageDirectory()
+        val stat = StatFs(root.absolutePath)
+        val allFiles = walkVisibleFiles(showHidden = false)
+
+        val images = allFiles.filter { it.mimeType.startsWith("image/") }
+        val videos = allFiles.filter { it.mimeType.startsWith("video/") }
+        val audio = allFiles.filter { it.mimeType.startsWith("audio/") }
+        val docs = allFiles.filter {
+            File(it.path).extension.lowercase() in setOf("pdf", "doc", "docx", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv")
+        }
+        val apks = allFiles.filter { File(it.path).extension.equals("apk", ignoreCase = true) }
+        val archives = allFiles.filter {
+            File(it.path).extension.lowercase() in setOf("zip", "rar", "7z", "tar", "gz")
+        }
+
+        val cacheBytes = (context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+            (context.externalCacheDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L)
+
+        StorageBreakdownSummary(
+            totalVolumeBytes = stat.totalBytes,
+            usedVolumeBytes = stat.totalBytes - stat.availableBytes,
+            categories = listOf(
+                CategoryBreakdown("Images", images.sumOf { it.sizeBytes }, images.size),
+                CategoryBreakdown("Videos", videos.sumOf { it.sizeBytes }, videos.size),
+                CategoryBreakdown("Audio", audio.sumOf { it.sizeBytes }, audio.size),
+                CategoryBreakdown("Documents", docs.sumOf { it.sizeBytes }, docs.size),
+                CategoryBreakdown("APK Packages", apks.sumOf { it.sizeBytes }, apks.size),
+                CategoryBreakdown("Archives", archives.sumOf { it.sizeBytes }, archives.size)
+            ),
+            largestFiles = allFiles.sortedByDescending { it.sizeBytes }.take(10),
+            cacheBytes = cacheBytes
+        )
+    }
+
+    suspend fun clearAppCache(): Long = withContext(Dispatchers.IO) {
+        var freed = 0L
+        listOfNotNull(context.cacheDir, context.externalCacheDir).forEach { dir ->
+            dir.listFiles()?.forEach { child ->
+                freed += child.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                child.deleteRecursively()
+            }
+        }
+        freed
+    }
+
+    fun shareFile(file: File, mimeType: String) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share ${file.name}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun installApk(apkFile: File) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
     }
 }

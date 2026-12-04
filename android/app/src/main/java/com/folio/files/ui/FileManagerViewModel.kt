@@ -1,0 +1,563 @@
+package com.folio.files.ui
+
+import android.app.Application
+import android.os.Environment
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.folio.files.data.archive.ApkMetadata
+import com.folio.files.data.archive.ZipAndApkEngine
+import com.folio.files.data.db.*
+import com.folio.files.data.preferences.*
+import com.folio.files.data.repository.*
+import com.folio.files.security.BiometricVaultGate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import java.io.File
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class BottomNavTab(val label: String) {
+    HOME("Home"),
+    BROWSE("Browse"),
+    TOOLS("Tools"),
+    SETTINGS("Settings")
+}
+
+enum class ToolSubScreen {
+    HUB, ANALYZER, TRASH, SECURE, FAVORITES, RECENTS
+}
+
+sealed interface ActiveViewer {
+    data class ImageGallery(val items: List<DeviceFileItem>, val initialIndex: Int) : ActiveViewer
+    data class MediaPlayback(val items: List<DeviceFileItem>, val initialIndex: Int, val isVideo: Boolean) : ActiveViewer
+    data class PdfDocument(val item: DeviceFileItem) : ActiveViewer
+    data class TextDocument(val item: DeviceFileItem) : ActiveViewer
+    data class ZipArchive(val item: DeviceFileItem) : ActiveViewer
+    data class ApkPackage(val item: DeviceFileItem, val metadata: ApkMetadata) : ActiveViewer
+    data class Properties(val item: DeviceFileItem) : ActiveViewer
+}
+
+data class FileManagerUiState(
+    val activeTab: BottomNavTab = BottomNavTab.HOME,
+    val toolScreen: ToolSubScreen = ToolSubScreen.HUB,
+    val preferences: AppPreferencesState = AppPreferencesState(),
+    val volumes: List<StorageVolumeInfo> = emptyList(),
+    val currentVolumeIndex: Int = 0,
+    val currentPath: String = Environment.getExternalStorageDirectory().absolutePath,
+    val activeCategory: SmartCategory? = null,
+    val searchQuery: String = "",
+    val entries: List<DeviceFileItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
+    val breakdown: StorageBreakdownSummary? = null,
+    val progress: OperationProgress? = null,
+    val vaultUnlocked: Boolean = false,
+    val activeViewer: ActiveViewer? = null,
+    val snackbarMessage: String? = null
+)
+
+class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefsStore = AppPreferences(application)
+    private val db = FileMetadataDatabase.getInstance(application)
+    private val dao = db.dao()
+    val repo = AndroidStorageRepository(application, dao)
+
+    private val _uiState = MutableStateFlow(
+        FileManagerUiState(
+            preferences = prefsStore.load(),
+            volumes = repo.getAvailableVolumes()
+        )
+    )
+    val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
+
+    val favorites: StateFlow<List<FavoriteEntity>> = dao.observeFavorites()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val recents: StateFlow<List<RecentHistoryEntity>> = dao.observeRecents()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val trashEntries: StateFlow<List<TrashEntryEntity>> = dao.observeTrash()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val secureEntries: StateFlow<List<SecureVaultEntity>> = dao.observeSecureVault()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    init {
+        refreshAll()
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun showMessage(msg: String) {
+        _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun selectTab(tab: BottomNavTab) {
+        _uiState.update {
+            it.copy(
+                activeTab = tab,
+                toolScreen = if (tab == BottomNavTab.TOOLS) ToolSubScreen.HUB else it.toolScreen
+            )
+        }
+    }
+
+    fun selectToolScreen(screen: ToolSubScreen) {
+        _uiState.update { it.copy(toolScreen = screen) }
+        if (screen == ToolSubScreen.ANALYZER) refreshBreakdown()
+    }
+
+    fun updatePreferences(transform: (AppPreferencesState) -> AppPreferencesState) {
+        val updated = transform(_uiState.value.preferences)
+        prefsStore.save(updated)
+        _uiState.update { it.copy(preferences = updated) }
+        loadBrowseItems()
+    }
+
+    fun refreshAll() {
+        _uiState.update { it.copy(volumes = repo.getAvailableVolumes()) }
+        loadBrowseItems()
+        refreshBreakdown()
+    }
+
+    private fun refreshBreakdown() {
+        viewModelScope.launch {
+            val summary = repo.computeStorageBreakdown()
+            _uiState.update { it.copy(breakdown = summary) }
+        }
+    }
+
+    fun selectVolume(index: Int) {
+        val vols = _uiState.value.volumes
+        val vol = vols.getOrNull(index) ?: return
+        _uiState.update {
+            it.copy(
+                currentVolumeIndex = index,
+                currentPath = vol.rootPath,
+                activeCategory = null,
+                searchQuery = "",
+                selectedPaths = emptySet(),
+                activeTab = BottomNavTab.BROWSE
+            )
+        }
+        loadBrowseItems()
+    }
+
+    fun openDirectory(path: String) {
+        _uiState.update {
+            it.copy(
+                currentPath = path,
+                activeCategory = null,
+                searchQuery = "",
+                selectedPaths = emptySet(),
+                activeTab = BottomNavTab.BROWSE
+            )
+        }
+        loadBrowseItems()
+    }
+
+    fun navigateUp(): Boolean {
+        val state = _uiState.value
+        if (state.activeCategory != null || state.searchQuery.isNotBlank()) {
+            _uiState.update { it.copy(activeCategory = null, searchQuery = "") }
+            loadBrowseItems()
+            return true
+        }
+        val rootPath = state.volumes.getOrNull(state.currentVolumeIndex)?.rootPath
+            ?: Environment.getExternalStorageDirectory().absolutePath
+        if (state.currentPath == rootPath) return false
+        val parent = File(state.currentPath).parentFile?.absolutePath ?: return false
+        openDirectory(parent)
+        return true
+    }
+
+    fun openSmartCategory(category: SmartCategory) {
+        _uiState.update {
+            it.copy(
+                activeCategory = category,
+                searchQuery = "",
+                selectedPaths = emptySet(),
+                activeTab = BottomNavTab.BROWSE
+            )
+        }
+        loadBrowseItems()
+    }
+
+    fun clearCategory() {
+        _uiState.update { it.copy(activeCategory = null, selectedPaths = emptySet()) }
+        loadBrowseItems()
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _uiState.update { it.copy(searchQuery = query, selectedPaths = emptySet()) }
+        loadBrowseItems()
+    }
+
+    fun loadBrowseItems() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val st = _uiState.value
+            val showHidden = st.preferences.showHidden
+            val raw = when {
+                st.searchQuery.isNotBlank() -> repo.searchFiles(st.currentPath, st.searchQuery, showHidden)
+                st.activeCategory == SmartCategory.FAVORITES -> {
+                    favorites.value.mapNotNull { fav ->
+                        val f = File(fav.path)
+                        if (f.exists()) DeviceFileItem(
+                            path = f.absolutePath,
+                            name = f.name,
+                            isDirectory = f.isDirectory,
+                            sizeBytes = if (f.isDirectory) 0L else f.length(),
+                            modifiedAt = f.lastModified(),
+                            mimeType = if (f.isDirectory) "inode/directory" else "application/octet-stream",
+                            isHidden = f.name.startsWith(".")
+                        ) else null
+                    }
+                }
+                st.activeCategory != null -> repo.querySmartCategory(st.activeCategory, showHidden)
+                else -> repo.listDirectory(st.currentPath, showHidden)
+            }
+
+            val sorted = sortItems(raw, st.preferences.sortField, st.preferences.sortAscending)
+            _uiState.update { it.copy(entries = sorted, isLoading = false) }
+        }
+    }
+
+    private fun sortItems(
+        items: List<DeviceFileItem>,
+        field: SortField,
+        asc: Boolean
+    ): List<DeviceFileItem> {
+        val comparator = when (field) {
+            SortField.NAME -> compareBy<DeviceFileItem> { it.name.lowercase() }
+            SortField.SIZE -> compareBy<DeviceFileItem> { it.sizeBytes }
+            SortField.DATE -> compareBy<DeviceFileItem> { it.modifiedAt }
+            SortField.TYPE -> compareBy<DeviceFileItem> { File(it.path).extension.lowercase() }
+                .thenBy { it.name.lowercase() }
+        }
+        val ordered = if (asc) items.sortedWith(comparator) else items.sortedWith(comparator.reversed())
+        return ordered.sortedBy { !it.isDirectory }
+    }
+
+    fun toggleSelection(path: String) {
+        _uiState.update { st ->
+            val next = st.selectedPaths.toMutableSet()
+            if (!next.add(path)) next.remove(path)
+            st.copy(selectedPaths = next)
+        }
+    }
+
+    fun selectAllOrClear() {
+        _uiState.update { st ->
+            if (st.selectedPaths.size == st.entries.size) st.copy(selectedPaths = emptySet())
+            else st.copy(selectedPaths = st.entries.map { it.path }.toSet())
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun openItem(item: DeviceFileItem) {
+        if (item.isDirectory) {
+            openDirectory(item.path)
+            return
+        }
+
+        viewModelScope.launch {
+            dao.recordRecent(
+                RecentHistoryEntity(
+                    path = item.path,
+                    name = item.name,
+                    mimeType = item.mimeType,
+                    sizeBytes = item.sizeBytes
+                )
+            )
+        }
+
+        val ext = File(item.path).extension.lowercase()
+        val list = _uiState.value.entries
+        when {
+            item.mimeType.startsWith("image/") -> {
+                val imgs = list.filter { it.mimeType.startsWith("image/") }.ifEmpty { listOf(item) }
+                val idx = imgs.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                _uiState.update { it.copy(activeViewer = ActiveViewer.ImageGallery(imgs, idx)) }
+            }
+            item.mimeType.startsWith("video/") -> {
+                val vids = list.filter { it.mimeType.startsWith("video/") }.ifEmpty { listOf(item) }
+                val idx = vids.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                _uiState.update { it.copy(activeViewer = ActiveViewer.MediaPlayback(vids, idx, true)) }
+            }
+            item.mimeType.startsWith("audio/") -> {
+                val tracks = list.filter { it.mimeType.startsWith("audio/") }.ifEmpty { listOf(item) }
+                val idx = tracks.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                _uiState.update { it.copy(activeViewer = ActiveViewer.MediaPlayback(tracks, idx, false)) }
+            }
+            ext == "pdf" -> {
+                _uiState.update { it.copy(activeViewer = ActiveViewer.PdfDocument(item)) }
+            }
+            ext in setOf("txt", "md", "json", "csv", "xml", "log", "kt", "kts", "nomedia") ||
+                item.mimeType.startsWith("text/") -> {
+                _uiState.update { it.copy(activeViewer = ActiveViewer.TextDocument(item)) }
+            }
+            ext == "zip" -> {
+                _uiState.update { it.copy(activeViewer = ActiveViewer.ZipArchive(item)) }
+            }
+            ext == "apk" -> {
+                val meta = ZipAndApkEngine.inspectApk(getApplication(), File(item.path))
+                if (meta != null) {
+                    _uiState.update { it.copy(activeViewer = ActiveViewer.ApkPackage(item, meta)) }
+                } else {
+                    showMessage("Unable to parse APK package.")
+                }
+            }
+            else -> {
+                _uiState.update { it.copy(activeViewer = ActiveViewer.Properties(item)) }
+            }
+        }
+    }
+
+    fun showProperties(item: DeviceFileItem) {
+        _uiState.update { it.copy(activeViewer = ActiveViewer.Properties(item)) }
+    }
+
+    fun closeViewer() {
+        _uiState.update { it.copy(activeViewer = null) }
+    }
+
+    fun createFolder(name: String) {
+        viewModelScope.launch {
+            repo.createFolder(_uiState.value.currentPath, name)
+                .onSuccess {
+                    showMessage("Created folder \"$name\".")
+                    loadBrowseItems()
+                }
+                .onFailure { showMessage(it.message ?: "Failed to create folder.") }
+        }
+    }
+
+    fun createTextFile(name: String, content: String) {
+        viewModelScope.launch {
+            repo.createTextFile(_uiState.value.currentPath, name, content)
+                .onSuccess {
+                    showMessage("Saved \"$name\".")
+                    loadBrowseItems()
+                }
+                .onFailure { showMessage(it.message ?: "Failed to create file.") }
+        }
+    }
+
+    fun renameItem(item: DeviceFileItem, newName: String) {
+        viewModelScope.launch {
+            repo.renameFile(item.path, newName)
+                .onSuccess {
+                    showMessage("Renamed to \"$newName\".")
+                    loadBrowseItems()
+                }
+                .onFailure { showMessage(it.message ?: "Rename failed.") }
+        }
+    }
+
+    fun copyItemsTo(paths: List<String>, destPath: String) {
+        viewModelScope.launch {
+            repo.copyFilesWithProgress(paths.map(::File), File(destPath)).collect { prog ->
+                _uiState.update { it.copy(progress = if (prog is OperationProgress.Running) prog else null) }
+                if (prog is OperationProgress.Completed) {
+                    clearSelection()
+                    loadBrowseItems()
+                    showMessage("Copy complete.")
+                } else if (prog is OperationProgress.Failed) {
+                    showMessage(prog.message)
+                }
+            }
+        }
+    }
+
+    fun moveItemsTo(paths: List<String>, destPath: String) {
+        viewModelScope.launch {
+            repo.moveFilesWithProgress(paths.map(::File), File(destPath)).collect { prog ->
+                _uiState.update { it.copy(progress = if (prog is OperationProgress.Running) prog else null) }
+                if (prog is OperationProgress.Completed) {
+                    clearSelection()
+                    loadBrowseItems()
+                    showMessage("Move complete.")
+                } else if (prog is OperationProgress.Failed) {
+                    showMessage(prog.message)
+                }
+            }
+        }
+    }
+
+    fun deleteToTrash(paths: List<String>) {
+        viewModelScope.launch {
+            repo.moveToTrash(paths.map(::File))
+                .onSuccess {
+                    clearSelection()
+                    refreshAll()
+                    showMessage("Moved ${paths.size} item(s) to Recycle Bin.")
+                }
+                .onFailure { showMessage(it.message ?: "Delete failed.") }
+        }
+    }
+
+    fun restoreTrash(entry: TrashEntryEntity) {
+        viewModelScope.launch {
+            repo.restoreFromTrash(entry)
+                .onSuccess {
+                    refreshAll()
+                    showMessage("Restored \"${entry.name}\".")
+                }
+                .onFailure { showMessage(it.message ?: "Restore failed.") }
+        }
+    }
+
+    fun deleteTrashPermanently(entry: TrashEntryEntity) {
+        viewModelScope.launch {
+            repo.deletePermanently(entry)
+            refreshAll()
+            showMessage("Permanently deleted \"${entry.name}\".")
+        }
+    }
+
+    fun emptyTrashAll() {
+        viewModelScope.launch {
+            repo.emptyTrash(trashEntries.value)
+            refreshAll()
+            showMessage("Recycle Bin emptied.")
+        }
+    }
+
+    fun toggleFavorite(item: DeviceFileItem) {
+        viewModelScope.launch {
+            val isFav = favorites.value.any { it.path == item.path }
+            if (isFav) {
+                dao.removeFavorite(item.path)
+                showMessage("Removed from Favorites.")
+            } else {
+                dao.addFavorite(FavoriteEntity(item.path, item.name, item.isDirectory))
+                showMessage("Added to Favorites.")
+            }
+        }
+    }
+
+    fun compressToZip(paths: List<String>, archiveName: String) {
+        viewModelScope.launch {
+            val finalName = if (archiveName.endsWith(".zip", true)) archiveName else "$archiveName.zip"
+            val outZip = File(_uiState.value.currentPath, finalName)
+            ZipAndApkEngine.createZip(paths.map(::File), outZip) { done, total ->
+                _uiState.update { it.copy(progress = OperationProgress.Running(done, total, finalName)) }
+            }.onSuccess {
+                _uiState.update { it.copy(progress = null) }
+                clearSelection()
+                loadBrowseItems()
+                showMessage("Created $finalName.")
+            }.onFailure {
+                _uiState.update { st -> st.copy(progress = null) }
+                showMessage(it.message ?: "Compression failed.")
+            }
+        }
+    }
+
+    fun extractZip(item: DeviceFileItem, destPath: String) {
+        viewModelScope.launch {
+            val folderName = File(item.path).nameWithoutExtension
+            val destDir = File(destPath, folderName)
+            ZipAndApkEngine.extractZip(File(item.path), destDir) { entryName ->
+                _uiState.update { it.copy(progress = OperationProgress.Running(1, 2, entryName)) }
+            }.onSuccess {
+                _uiState.update { it.copy(progress = null, activeViewer = null) }
+                loadBrowseItems()
+                showMessage("Extracted to ${destDir.name}.")
+            }.onFailure {
+                _uiState.update { st -> st.copy(progress = null) }
+                showMessage(it.message ?: "Extraction failed.")
+            }
+        }
+    }
+
+    fun setupSecurePin(pin: String) {
+        val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val salt = bytes.joinToString("") { "%02x".format(it) }
+        val hash = BiometricVaultGate.hashPin(pin, salt)
+        updatePreferences { it.copy(securePinHash = hash, securePinSalt = salt) }
+        _uiState.update { it.copy(vaultUnlocked = true) }
+        showMessage("Secure Folder PIN configured.")
+    }
+
+    fun verifySecurePin(pin: String): Boolean {
+        val prefs = _uiState.value.preferences
+        val hash = prefs.securePinHash ?: return false
+        val salt = prefs.securePinSalt ?: return false
+        val ok = BiometricVaultGate.hashPin(pin, salt) == hash
+        if (ok) _uiState.update { it.copy(vaultUnlocked = true) }
+        return ok
+    }
+
+    fun unlockVaultViaBiometric() {
+        _uiState.update { it.copy(vaultUnlocked = true) }
+    }
+
+    fun lockVault() {
+        _uiState.update { it.copy(vaultUnlocked = false) }
+    }
+
+    fun moveToSecureVault(paths: List<String>) {
+        if (_uiState.value.preferences.securePinHash == null) {
+            showMessage("Set up a Secure Folder PIN in Tools -> Secure Folder first.")
+            return
+        }
+        viewModelScope.launch {
+            repo.moveToSecureVault(paths.map(::File))
+                .onSuccess {
+                    clearSelection()
+                    refreshAll()
+                    showMessage("Moved to Secure Folder.")
+                }
+                .onFailure { showMessage(it.message ?: "Failed to move to Secure Folder.") }
+        }
+    }
+
+    fun restoreFromVault(entry: SecureVaultEntity) {
+        viewModelScope.launch {
+            repo.restoreFromSecureVault(entry)
+            refreshAll()
+            showMessage("Moved \"${entry.originalName}\" out of Secure Folder.")
+        }
+    }
+
+    fun deleteFromVault(entry: SecureVaultEntity) {
+        viewModelScope.launch {
+            repo.deleteFromSecureVault(entry)
+            refreshAll()
+            showMessage("Deleted \"${entry.originalName}\".")
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            val freed = repo.clearAppCache()
+            refreshBreakdown()
+            showMessage("Cleared ${formatBytes(freed)} of cache.")
+        }
+    }
+}
+
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var idx = 0
+    while (value >= 1024.0 && idx < units.lastIndex) {
+        value /= 1024.0
+        idx++
+    }
+    return if (idx == 0) "${bytes} B" else String.format(Locale.US, "%.1f %s", value, units[idx])
+}
+
+fun formatTimestamp(ms: Long): String =
+    SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(ms))
