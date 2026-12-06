@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -6,6 +6,9 @@ import {
   Eye,
   FileArchive,
   FolderOutput,
+  LayoutGrid,
+  List,
+  Play,
   X,
 } from 'lucide-react';
 import { FileEntry, ZipEntryInfo } from '../../types/files';
@@ -13,6 +16,7 @@ import { getBlob } from '../../services/storageDb';
 import {
   inspectZipBlob,
   readZipEntryBlob,
+  registerLazyPreviewBlobLoader,
   registerTempPreviewBlob,
 } from '../../services/archiveService';
 import { classifyFileKind, formatBytes, getExtension, inferMimeType } from '../../utils/formatters';
@@ -22,7 +26,7 @@ interface ZipViewerModalProps {
   entry: FileEntry;
   onClose: () => void;
   onExtract: (entry: FileEntry, selectedPaths?: string[]) => void;
-  onPreviewEntry: (virtualEntry: FileEntry) => void;
+  onPreviewEntry: (virtualEntry: FileEntry, contextList?: FileEntry[]) => void;
 }
 
 interface ZipDisplayNode {
@@ -32,6 +36,58 @@ interface ZipDisplayNode {
   size: number;
   kind: FileEntry['kind'];
   extension: string;
+}
+
+const MAX_CONCURRENT_THUMBS = 3;
+
+async function createVideoThumbUrl(blob: Blob): Promise<string | null> {
+  const srcUrl = URL.createObjectURL(blob);
+  try {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = srcUrl;
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('timeout')), 3500);
+      video.onloadeddata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('video error'));
+      };
+    });
+
+    if (video.duration && Number.isFinite(video.duration)) {
+      video.currentTime = Math.min(0.8, video.duration / 3);
+      await new Promise<void>((resolve) => {
+        const t = window.setTimeout(resolve, 700);
+        video.onseeked = () => {
+          window.clearTimeout(t);
+          resolve();
+        };
+      });
+    }
+
+    const w = video.videoWidth || 240;
+    const h = video.videoHeight || 240;
+    const scale = Math.min(1, 240 / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const thumbBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.78));
+    return thumbBlob ? URL.createObjectURL(thumbBlob) : null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(srcUrl);
+  }
 }
 
 export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
@@ -45,9 +101,12 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
   const [currentDir, setCurrentDir] = useState<string>('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [openingPath, setOpeningPath] = useState<string | null>(null);
+  const [manualViewMode, setManualViewMode] = useState<'grid' | 'list' | null>(null);
+  const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const createdUrlsRef = useRef<string[]>([]);
   const isZip = entry.extension === 'zip' || entry.mimeType.includes('zip');
 
   useEffect(() => {
@@ -56,6 +115,8 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
     setError('');
     setCurrentDir('');
     setSelected(new Set());
+    setManualViewMode(null);
+    setThumbUrls({});
 
     if (!entry.blobKey) {
       setLoading(false);
@@ -91,6 +152,8 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
 
     return () => {
       active = false;
+      createdUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      createdUrlsRef.current = [];
     };
   }, [entry.id, entry.blobKey, entry.extension, isZip]);
 
@@ -140,6 +203,59 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
     return [...dirs, ...files];
   }, [items, currentDir]);
 
+  const hasMedia = useMemo(
+    () => visibleNodes.some((n) => !n.isFolder && (n.kind === 'image' || n.kind === 'video')),
+    [visibleNodes]
+  );
+  const viewMode: 'grid' | 'list' = manualViewMode ?? (hasMedia ? 'grid' : 'list');
+
+  // Eagerly decode inline image & video thumbnails for visible archive entries (concurrency-limited)
+  useEffect(() => {
+    if (!zipBlob || loading) return;
+    const mediaNodes = visibleNodes.filter(
+      (n) => !n.isFolder && (n.kind === 'image' || n.kind === 'video') && !thumbUrls[n.path]
+    );
+    if (mediaNodes.length === 0) return;
+
+    let cancelled = false;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (!cancelled && cursor < mediaNodes.length) {
+        const node = mediaNodes[cursor++];
+        try {
+          const rawBlob = await readZipEntryBlob(zipBlob, node.path);
+          if (cancelled) return;
+          const mimeType = inferMimeType(node.name, false);
+          const typedBlob = rawBlob.type ? rawBlob : new Blob([rawBlob], { type: mimeType });
+          let url: string | null = null;
+          if (node.kind === 'image') {
+            url = URL.createObjectURL(typedBlob);
+          } else if (node.kind === 'video' && typedBlob.size <= 30 * 1024 * 1024) {
+            url = await createVideoThumbUrl(typedBlob);
+          }
+          if (url) {
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            createdUrlsRef.current.push(url);
+            setThumbUrls((prev) => (prev[node.path] ? prev : { ...prev, [node.path]: url! }));
+          }
+        } catch {
+          // ignore individual thumbnail decode errors
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(MAX_CONCURRENT_THUMBS, mediaNodes.length) }, () => worker());
+    Promise.all(workers).catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [zipBlob, visibleNodes, loading]);
+
   const toggleSelect = (path: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -149,8 +265,29 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
     });
   };
 
+  const buildVirtualEntry = (node: ZipDisplayNode, blobKey: string, actualSize?: number): FileEntry => ({
+    id: `zip_preview_${node.path}`,
+    name: node.name,
+    parentId: null,
+    volume: entry.volume,
+    path: `${entry.path}/${node.path}`,
+    isFolder: false,
+    mimeType: inferMimeType(node.name, false),
+    extension: node.extension,
+    kind: node.kind,
+    size: actualSize ?? node.size,
+    createdAt: entry.createdAt,
+    modifiedAt: entry.modifiedAt,
+    isHidden: false,
+    isFavorite: false,
+    inTrash: false,
+    inSecureFolder: false,
+    blobKey,
+  });
+
   const handleOpenZipFile = async (node: ZipDisplayNode) => {
     if (node.isFolder) {
+      setManualViewMode(null);
       setCurrentDir(node.path);
       return;
     }
@@ -161,26 +298,23 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
       const mimeType = inferMimeType(node.name, false);
       const typedBlob = rawBlob.type ? rawBlob : new Blob([rawBlob], { type: mimeType });
       const tempKey = registerTempPreviewBlob(typedBlob);
-      const virtualEntry: FileEntry = {
-        id: `zip_preview_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        name: node.name,
-        parentId: null,
-        volume: entry.volume,
-        path: `${entry.path}/${node.path}`,
-        isFolder: false,
-        mimeType,
-        extension: node.extension,
-        kind: node.kind,
-        size: typedBlob.size || node.size,
-        createdAt: entry.createdAt,
-        modifiedAt: entry.modifiedAt,
-        isHidden: false,
-        isFavorite: false,
-        inTrash: false,
-        inSecureFolder: false,
-        blobKey: tempKey,
-      };
-      onPreviewEntry(virtualEntry);
+      const clickedEntry = buildVirtualEntry(node, tempKey, typedBlob.size || node.size);
+
+      if (node.kind === 'image' || node.kind === 'video' || node.kind === 'audio') {
+        const siblings = visibleNodes.filter((n) => !n.isFolder && n.kind === node.kind);
+        const contextList = siblings.map((sib) => {
+          if (sib.path === node.path) return clickedEntry;
+          const lazyKey = registerLazyPreviewBlobLoader(async () => {
+            const sibRaw = await readZipEntryBlob(zipBlob, sib.path);
+            const sibMime = inferMimeType(sib.name, false);
+            return sibRaw.type ? sibRaw : new Blob([sibRaw], { type: sibMime });
+          });
+          return buildVirtualEntry(sib, lazyKey);
+        });
+        onPreviewEntry(clickedEntry, contextList);
+      } else {
+        onPreviewEntry(clickedEntry, [clickedEntry]);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to preview archive item.');
     } finally {
@@ -200,7 +334,7 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
     >
       <div className="w-full max-w-2xl max-h-[88vh] bg-white dark:bg-[#161B22] rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950/70 dark:text-amber-400 flex items-center justify-center shrink-0">
               <FileArchive className="w-5 h-5" />
@@ -216,13 +350,25 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 transition-colors"
-            aria-label="Close archive viewer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {isZip && !loading && !error && (
+              <button
+                onClick={() => setManualViewMode(viewMode === 'grid' ? 'list' : 'grid')}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300 transition-colors"
+                aria-label={viewMode === 'grid' ? 'Switch to list view' : 'Switch to grid view'}
+                title={viewMode === 'grid' ? 'List view' : 'Grid view'}
+              >
+                {viewMode === 'grid' ? <List className="w-4 h-4" /> : <LayoutGrid className="w-4 h-4" />}
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 transition-colors"
+              aria-label="Close archive viewer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Folder Breadcrumb Bar */}
@@ -232,6 +378,7 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
               <button
                 onClick={() => {
                   const nextParts = pathSegments.slice(0, -1);
+                  setManualViewMode(null);
                   setCurrentDir(nextParts.join('/'));
                 }}
                 className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0"
@@ -241,7 +388,10 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
               </button>
             )}
             <button
-              onClick={() => setCurrentDir('')}
+              onClick={() => {
+                setManualViewMode(null);
+                setCurrentDir('');
+              }}
               className={`text-xs px-2 py-1 rounded-lg whitespace-nowrap transition-colors ${
                 currentDir === ''
                   ? 'font-semibold text-slate-900 dark:text-white bg-slate-200/70 dark:bg-slate-800'
@@ -257,7 +407,10 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
                 <React.Fragment key={target}>
                   <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <button
-                    onClick={() => setCurrentDir(target)}
+                    onClick={() => {
+                      setManualViewMode(null);
+                      setCurrentDir(target);
+                    }}
                     className={`text-xs px-2 py-1 rounded-lg whitespace-nowrap transition-colors ${
                       isLast
                         ? 'font-semibold text-slate-900 dark:text-white bg-slate-200/70 dark:bg-slate-800'
@@ -270,31 +423,36 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
               );
             })}
             <span className="ml-auto text-[11px] text-slate-400 whitespace-nowrap pl-2">
-              Tap file to preview
+              Instant preview
             </span>
           </div>
         )}
 
-        {/* Entry List */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+        {/* Entry Grid / List */}
+        <div className="flex-1 overflow-y-auto">
           {loading ? (
             <div className="p-10 text-center text-sm text-slate-500">Reading archive contents...</div>
           ) : error ? (
             <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-300">{error}</div>
           ) : visibleNodes.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">This folder inside the archive is empty.</div>
-          ) : (
-            visibleNodes.map((node) => {
-              const isChecked = selected.has(node.path);
-              const isOpening = openingPath === node.path;
-              return (
-                <div
-                  key={node.path}
-                  onClick={() => handleOpenZipFile(node)}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {!node.isFolder ? (
+          ) : viewMode === 'grid' ? (
+            <div className="p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {visibleNodes.map((node) => {
+                const isChecked = selected.has(node.path);
+                const thumbUrl = thumbUrls[node.path];
+                const isOpening = openingPath === node.path;
+                return (
+                  <div
+                    key={node.path}
+                    onClick={() => handleOpenZipFile(node)}
+                    className={`group relative rounded-2xl border overflow-hidden cursor-pointer transition-all bg-slate-50/70 dark:bg-[#121214] ${
+                      isChecked
+                        ? 'border-blue-600 ring-2 ring-blue-500/20'
+                        : 'border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    {!node.isFolder && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -302,46 +460,136 @@ export const ZipViewerModal: React.FC<ZipViewerModalProps> = ({
                           toggleSelect(node.path);
                         }}
                         aria-label={`Select ${node.name}`}
-                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                        className={`absolute top-2 left-2 z-10 w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
                           isChecked
                             ? 'bg-blue-600 border-blue-600 text-white'
-                            : 'border-slate-300 dark:border-slate-700 hover:border-blue-500'
+                            : 'bg-black/35 border-white/60 text-transparent group-hover:border-white'
                         }`}
                       >
-                        {isChecked && <Check className="w-3.5 h-3.5" />}
+                        <Check className="w-3.5 h-3.5" />
                       </button>
-                    ) : (
-                      <div className="w-5 shrink-0" />
                     )}
 
-                    <FileIcon
-                      kind={node.kind}
-                      extension={node.extension}
-                      folderName={node.isFolder ? node.name : undefined}
-                      size="sm"
-                    />
+                    <div className="aspect-square w-full bg-slate-100 dark:bg-[#1C1C22] flex items-center justify-center relative overflow-hidden">
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={node.name}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <FileIcon
+                          kind={node.kind}
+                          extension={node.extension}
+                          folderName={node.isFolder ? node.name : undefined}
+                          size="lg"
+                        />
+                      )}
+                      {node.kind === 'video' && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                          <div className="w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center backdrop-blur-xs">
+                            <Play className="w-4 h-4 fill-white ml-0.5" />
+                          </div>
+                        </div>
+                      )}
+                      {isOpening && (
+                        <div className="absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] font-medium text-white">
+                          Opening...
+                        </div>
+                      )}
+                    </div>
 
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium truncate text-slate-900 dark:text-slate-100">
+                    <div className="p-2.5">
+                      <p className="text-xs font-medium truncate text-slate-900 dark:text-slate-100">
                         {node.name}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-                        {node.isFolder ? 'Folder · Tap to open' : formatBytes(node.size)}
+                        {node.isFolder ? 'Folder' : formatBytes(node.size)}
                       </p>
                     </div>
                   </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {visibleNodes.map((node) => {
+                const isChecked = selected.has(node.path);
+                const isOpening = openingPath === node.path;
+                const thumbUrl = thumbUrls[node.path];
+                return (
+                  <div
+                    key={node.path}
+                    onClick={() => handleOpenZipFile(node)}
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {!node.isFolder ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelect(node.path);
+                          }}
+                          aria-label={`Select ${node.name}`}
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                            isChecked
+                              ? 'bg-blue-600 border-blue-600 text-white'
+                              : 'border-slate-300 dark:border-slate-700 hover:border-blue-500'
+                          }`}
+                        >
+                          {isChecked && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                      ) : (
+                        <div className="w-5 shrink-0" />
+                      )}
 
-                  {node.isFolder ? (
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 text-[11px] font-medium shrink-0">
-                      <Eye className="w-3 h-3" />
-                      {isOpening ? 'Opening...' : 'Preview'}
-                    </span>
-                  )}
-                </div>
-              );
-            })
+                      {thumbUrl ? (
+                        <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 relative">
+                          <img
+                            src={thumbUrl}
+                            alt={node.name}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                          {node.kind === 'video' && (
+                            <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                              <Play className="w-3.5 h-3.5 text-white fill-white" />
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <FileIcon
+                          kind={node.kind}
+                          extension={node.extension}
+                          folderName={node.isFolder ? node.name : undefined}
+                          size="sm"
+                        />
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate text-slate-900 dark:text-slate-100">
+                          {node.name}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                          {node.isFolder ? 'Folder · Tap to open' : formatBytes(node.size)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {node.isFolder ? (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 text-[11px] font-medium shrink-0">
+                        <Eye className="w-3 h-3" />
+                        {isOpening ? 'Opening...' : 'Open'}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
 

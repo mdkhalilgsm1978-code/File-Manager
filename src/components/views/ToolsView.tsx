@@ -9,10 +9,14 @@ import {
   Fingerprint,
   FolderOpen,
   Heart,
+  Loader2,
   Lock,
+  LogOut,
   PieChart,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -20,6 +24,7 @@ import {
   Unlock,
   Upload,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   AppSettings,
   CloudAccount,
@@ -43,6 +48,7 @@ import {
   pickLocalDirectory,
   readMountedDirectory,
 } from '../../services/localMountService';
+import { DriveFileEntry, listDriveFiles } from '../../services/googleDriveService';
 import { FileIcon } from '../FileIcon';
 import { classifyFileKind, formatBytes, formatDate, generateSalt, getExtension, hashPin } from '../../utils/formatters';
 
@@ -53,6 +59,12 @@ interface ToolsViewProps {
   favorites: FileEntry[];
   cloudAccounts: CloudAccount[];
   cloudFiles: CloudFileItem[];
+  googleUser: User | null;
+  hasGoogleToken: boolean;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
+  onPreviewDriveFile: (file: DriveFileEntry, siblings?: DriveFileEntry[]) => Promise<void>;
+  onSaveDriveFileOffline: (file: DriveFileEntry) => Promise<void>;
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onAddCloudAccount: (acct: Omit<CloudAccount, 'id' | 'connectedAt'>) => Promise<void>;
@@ -87,6 +99,27 @@ const CLOUD_PRESETS = [
   },
 ];
 
+const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+    <path
+      fill="#EA4335"
+      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+    />
+    <path
+      fill="#4285F4"
+      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+    />
+    <path
+      fill="#34A853"
+      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+    />
+  </svg>
+);
+
 export const ToolsView: React.FC<ToolsViewProps> = ({
   screen,
   onNavigateScreen,
@@ -94,6 +127,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   favorites,
   cloudAccounts,
   cloudFiles,
+  googleUser,
+  hasGoogleToken,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onPreviewDriveFile,
+  onSaveDriveFileOffline,
   settings,
   onUpdateSettings,
   onAddCloudAccount,
@@ -115,6 +154,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [pinShakeTick, setPinShakeTick] = useState(0);
   const [cleaningCache, setCleaningCache] = useState(false);
 
+  // Google Drive API browser state
+  const [driveStack, setDriveStack] = useState<{ id: string; name: string }[]>([
+    { id: 'root', name: 'My Drive' },
+  ]);
+  const [driveFiles, setDriveFiles] = useState<DriveFileEntry[]>([]);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveError, setDriveError] = useState('');
+  const [driveSearch, setDriveSearch] = useState('');
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [busyDriveFileId, setBusyDriveFileId] = useState<string | null>(null);
+
   // Cloud connect & in-app permission modal state
   const [showCloudModal, setShowCloudModal] = useState(false);
   const [cloudProvider, setCloudProvider] = useState('WebDAV / Custom');
@@ -132,6 +182,37 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [mountedStack, setMountedStack] = useState<FileSystemDirectoryHandle[]>([]);
   const [mountedEntries, setMountedEntries] = useState<MountedEntry[]>([]);
   const [mountError, setMountError] = useState('');
+
+  const activeDriveFolder = driveStack[driveStack.length - 1] || { id: 'root', name: 'My Drive' };
+
+  const loadDriveDirectory = async (folderId = activeDriveFolder.id, search = driveSearch) => {
+    if (!hasGoogleToken) return;
+    setDriveLoading(true);
+    setDriveError('');
+    try {
+      const files = await listDriveFiles(folderId, search);
+      setDriveFiles(files);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load Google Drive';
+      if (msg === 'AUTH_REQUIRED') {
+        setDriveFiles([]);
+        setDriveError('Session expired. Continue with Google to browse your Drive files.');
+      } else {
+        setDriveError(msg);
+      }
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (screen === 'cloud' && hasGoogleToken) {
+      loadDriveDirectory(activeDriveFolder.id, driveSearch);
+    } else if (!hasGoogleToken) {
+      setDriveFiles([]);
+      setDriveStack([{ id: 'root', name: 'My Drive' }]);
+    }
+  }, [screen, hasGoogleToken, activeDriveFolder.id]);
 
   useEffect(() => {
     if (screen !== 'secure') {
@@ -351,34 +432,249 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           'In-app Google Drive, OneDrive & Dropbox folder and file access'
         )}
 
-        <div className="p-5 rounded-3xl bg-gradient-to-br from-blue-50/90 to-indigo-50/80 dark:from-blue-950/35 dark:to-indigo-950/25 border border-blue-200/80 dark:border-blue-900/50 space-y-3">
-          <div className="flex items-center gap-2.5 text-blue-700 dark:text-blue-300">
-            <Cloud className="w-5 h-5" />
-            <h3 className="text-sm font-semibold">Grant In-App Cloud Access</h3>
-          </div>
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Allow Folio Files to read and display your Google Drive, OneDrive, or Dropbox folders and files directly inside the app.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => setCloudPermissionProvider('Google Drive')}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-sm"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              Connect Google Drive
-            </button>
-            <button
-              onClick={() => {
-                setCloudPendingProvider('Cloud Drive');
-                cloudFileInputRef.current?.click();
-              }}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#16161A] border border-blue-200 dark:border-blue-800/60 hover:bg-slate-50 dark:hover:bg-[#1C1C22] text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-2"
-            >
-              <Upload className="w-4 h-4" />
-              Pick Cloud Files
-            </button>
-          </div>
+        {/* Google Account & Live Drive Card */}
+        <div className="p-5 rounded-3xl bg-gradient-to-br from-blue-50/90 to-indigo-50/80 dark:from-[#121826] dark:to-[#10141F] border border-blue-200/80 dark:border-blue-900/50 space-y-3.5">
+          {hasGoogleToken && googleUser ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {googleUser.photoURL ? (
+                  <img
+                    src={googleUser.photoURL}
+                    alt={googleUser.displayName || 'Google account'}
+                    className="w-11 h-11 rounded-full object-cover border border-white/70 shadow-xs shrink-0"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-white dark:bg-[#1C1C22] flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
+                    <GoogleGLogo className="w-5 h-5" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {googleUser.displayName || 'Google Drive Account'}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                    {googleUser.email || 'Connected to Google Drive'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={async () => {
+                    setGoogleSigningIn(true);
+                    try {
+                      await onGoogleSignIn();
+                      setDriveStack([{ id: 'root', name: 'My Drive' }]);
+                    } finally {
+                      setGoogleSigningIn(false);
+                    }
+                  }}
+                  disabled={googleSigningIn}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#16161A] border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Switch
+                </button>
+                <button
+                  onClick={onGoogleSignOut}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2.5 text-blue-700 dark:text-blue-300">
+                <Cloud className="w-5 h-5" />
+                <h3 className="text-sm font-semibold">Google Drive</h3>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {googleUser
+                  ? `Signed in as ${googleUser.email}. Reconnect your session to browse My Drive files inside Folio Files.`
+                  : 'Sign in with your Google account to browse, preview, and save Google Drive files directly inside Folio Files.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  onClick={async () => {
+                    setGoogleSigningIn(true);
+                    try {
+                      await onGoogleSignIn();
+                    } finally {
+                      setGoogleSigningIn(false);
+                    }
+                  }}
+                  disabled={googleSigningIn}
+                  className="px-5 py-2.5 rounded-full bg-white hover:bg-slate-50 text-[#1F1F1F] border border-[#747775]/40 text-xs font-semibold inline-flex items-center gap-2.5 shadow-xs transition-colors disabled:opacity-60"
+                >
+                  {googleSigningIn ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                  ) : (
+                    <GoogleGLogo className="w-4 h-4" />
+                  )}
+                  <span>{googleSigningIn ? 'Connecting...' : 'Continue with Google'}</span>
+                </button>
+                <button
+                  onClick={() => setCloudPermissionProvider('Google Drive')}
+                  className="px-4 py-2.5 rounded-full bg-white/70 dark:bg-[#16161A] border border-blue-200 dark:border-blue-800/60 hover:bg-white dark:hover:bg-[#1C1C22] text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-2"
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  Local Cloud Folder
+                </button>
+              </div>
+            </>
+          )}
         </div>
+
+        {/* Live Google Drive Explorer */}
+        {hasGoogleToken && (
+          <section className="p-4 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+                {driveStack.length > 1 && (
+                  <button
+                    onClick={() => setDriveStack((prev) => prev.slice(0, -1))}
+                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#1C1C22] text-slate-600 dark:text-slate-300 shrink-0"
+                    aria-label="Up one Drive folder"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
+                {driveStack.map((crumb, idx) => (
+                  <React.Fragment key={crumb.id}>
+                    {idx > 0 && <span className="text-slate-400 text-xs">/</span>}
+                    <button
+                      onClick={() => setDriveStack((prev) => prev.slice(0, idx + 1))}
+                      className={`text-xs px-2 py-1 rounded-lg whitespace-nowrap ${
+                        idx === driveStack.length - 1
+                          ? 'font-semibold text-slate-900 dark:text-white bg-slate-100 dark:bg-[#1C1C22]'
+                          : 'text-blue-600 dark:text-blue-400 hover:underline'
+                      }`}
+                    >
+                      {crumb.name}
+                    </button>
+                  </React.Fragment>
+                ))}
+              </div>
+              <button
+                onClick={() => loadDriveDirectory(activeDriveFolder.id, driveSearch)}
+                disabled={driveLoading}
+                className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1C1C22] text-slate-500"
+                aria-label="Refresh Google Drive"
+              >
+                <RefreshCw className={`w-4 h-4 ${driveLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                loadDriveDirectory(activeDriveFolder.id, driveSearch);
+              }}
+              className="flex items-center gap-2"
+            >
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={driveSearch}
+                  onChange={(e) => setDriveSearch(e.target.value)}
+                  placeholder="Search Google Drive files..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D0D10] border border-slate-200 dark:border-[#26262E] text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+              >
+                Search
+              </button>
+            </form>
+
+            {driveError ? (
+              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+                <span>{driveError}</span>
+                <button
+                  onClick={onGoogleSignIn}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-medium shrink-0"
+                >
+                  Reconnect
+                </button>
+              </div>
+            ) : driveLoading ? (
+              <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                <span>Loading Google Drive...</span>
+              </div>
+            ) : driveFiles.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                No files found in {activeDriveFolder.name}.
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228] max-h-96 overflow-y-auto">
+                {driveFiles.map((df) => {
+                  const ext = getExtension(df.name);
+                  const kind = df.isFolder ? 'folder' : classifyFileKind(df.name, df.mimeType, false);
+                  const isBusy = busyDriveFileId === df.id;
+                  return (
+                    <div
+                      key={df.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-50 dark:hover:bg-[#16161A]"
+                    >
+                      <button
+                        onClick={async () => {
+                          if (df.isFolder) {
+                            setDriveSearch('');
+                            setDriveStack((prev) => [...prev, { id: df.id, name: df.name }]);
+                          } else {
+                            setBusyDriveFileId(df.id);
+                            try {
+                              await onPreviewDriveFile(df, driveFiles);
+                            } finally {
+                              setBusyDriveFileId(null);
+                            }
+                          }
+                        }}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      >
+                        <FileIcon kind={kind} extension={ext} size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {df.name}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {df.isFolder
+                              ? 'Google Drive Folder'
+                              : `${df.size > 0 ? formatBytes(df.size) : 'Google Workspace'} · ${
+                                  isBusy ? 'Opening...' : 'Tap to preview'
+                                }`}
+                          </p>
+                        </div>
+                      </button>
+                      {!df.isFolder && (
+                        <button
+                          onClick={async () => {
+                            setBusyDriveFileId(df.id);
+                            try {
+                              await onSaveDriveFileOffline(df);
+                            } finally {
+                              setBusyDriveFileId(null);
+                            }
+                          }}
+                          disabled={isBusy}
+                          className="p-2 rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 shrink-0"
+                          title="Save offline to Downloads"
+                          aria-label={`Save ${df.name} offline`}
+                        >
+                          {isBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Mounted Cloud Folder Browser */}
         {cloudMountedStack.length > 0 && (

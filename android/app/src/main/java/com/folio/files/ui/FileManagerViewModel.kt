@@ -840,11 +840,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun previewZipEntry(zipItem: DeviceFileItem, entryPath: String) {
+    fun previewZipEntry(
+        zipItem: DeviceFileItem,
+        entryPath: String,
+        siblingMediaPaths: List<String> = emptyList()
+    ) {
         viewModelScope.launch {
+            val zipFile = File(zipItem.path)
             ZipAndApkEngine.extractZipEntryToCache(
                 context = getApplication(),
-                zipFile = File(zipItem.path),
+                zipFile = zipFile,
                 entryPath = entryPath
             ).onSuccess { cachedFile ->
                 val ext = cachedFile.extension.lowercase()
@@ -857,10 +862,74 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     sizeBytes = cachedFile.length(),
                     modifiedAt = cachedFile.lastModified(),
                     mimeType = mime,
-                    isHidden = false
+                    isHidden = false,
+                    zipSourcePath = zipItem.path,
+                    zipEntryPath = entryPath
                 )
+
+                val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+                val videoExts = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
+                val contextItems = when {
+                    (mime.startsWith("image/") || ext in imageExts) && siblingMediaPaths.size > 1 -> {
+                        siblingMediaPaths.map { sibPath ->
+                            if (sibPath == entryPath) {
+                                virtualItem
+                            } else {
+                                val targetFile = ZipAndApkEngine.getZipPreviewCacheFile(
+                                    context = getApplication(),
+                                    zipFile = zipFile,
+                                    entryPath = sibPath
+                                )
+                                val sibExt = targetFile.extension.lowercase()
+                                val sibMime = android.webkit.MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(sibExt) ?: "image/*"
+                                DeviceFileItem(
+                                    path = targetFile.absolutePath,
+                                    name = targetFile.name,
+                                    isDirectory = false,
+                                    sizeBytes = if (targetFile.exists()) targetFile.length() else 0L,
+                                    modifiedAt = zipItem.modifiedAt,
+                                    mimeType = sibMime,
+                                    isHidden = false,
+                                    zipSourcePath = zipItem.path,
+                                    zipEntryPath = sibPath
+                                )
+                            }
+                        }
+                    }
+                    (mime.startsWith("video/") || ext in videoExts) && siblingMediaPaths.size in 2..8 -> {
+                        siblingMediaPaths.mapNotNull { sibPath ->
+                            if (sibPath == entryPath) {
+                                virtualItem
+                            } else {
+                                ZipAndApkEngine.extractZipEntryToCache(
+                                    context = getApplication(),
+                                    zipFile = zipFile,
+                                    entryPath = sibPath
+                                ).getOrNull()?.let { f ->
+                                    val sExt = f.extension.lowercase()
+                                    val sMime = android.webkit.MimeTypeMap.getSingleton()
+                                        .getMimeTypeFromExtension(sExt) ?: "video/*"
+                                    DeviceFileItem(
+                                        path = f.absolutePath,
+                                        name = f.name,
+                                        isDirectory = false,
+                                        sizeBytes = f.length(),
+                                        modifiedAt = f.lastModified(),
+                                        mimeType = sMime,
+                                        isHidden = false,
+                                        zipSourcePath = zipItem.path,
+                                        zipEntryPath = sibPath
+                                    )
+                                }
+                            }
+                        }.ifEmpty { listOf(virtualItem) }
+                    }
+                    else -> listOf(virtualItem)
+                }
+
                 _uiState.update { it.copy(returnToZip = zipItem) }
-                openItem(virtualItem, listOf(virtualItem))
+                openItem(virtualItem, contextItems)
             }.onFailure { err ->
                 showMessage(err.message ?: "Unable to preview archive entry.")
             }

@@ -1,6 +1,8 @@
 package com.folio.files.ui
 
 import android.Manifest
+import android.accounts.AccountManager
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
@@ -254,6 +256,42 @@ class MainActivity : FragmentActivity() {
             val launchCloudFolderPicker: (String) -> Unit = { provider ->
                 cloudPickerProvider = provider
                 cloudTreePickerLauncher.launch(null)
+            }
+
+            val googleAccountLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                if (result.resultCode == Activity.RESULT_OK) {
+                    val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                    if (!email.isNullOrBlank()) {
+                        viewModel.connectCloudAccount(
+                            provider = "Google Drive",
+                            displayName = email.substringBefore('@'),
+                            accountLabel = email,
+                            endpointUrl = "https://drive.google.com"
+                        )
+                        viewModel.showMessage("Signed in as $email")
+                    }
+                }
+            }
+
+            val launchContinueWithGoogle: () -> Unit = {
+                val launched = runCatching {
+                    @Suppress("DEPRECATION")
+                    val intent = AccountManager.newChooseAccountIntent(
+                        null,
+                        null,
+                        arrayOf("com.google"),
+                        null,
+                        null,
+                        null,
+                        null
+                    )
+                    googleAccountLauncher.launch(intent)
+                }.isSuccess
+                if (!launched) {
+                    launchCloudFolderPicker("Google Drive")
+                }
             }
 
             val requestPermissionsAction = {
@@ -631,6 +669,7 @@ class MainActivity : FragmentActivity() {
                                     cloudAccounts = cloudAccounts,
                                     cloudFiles = cloudFiles,
                                     onNavigateSubScreen = viewModel::selectToolScreen,
+                                    onContinueWithGoogle = launchContinueWithGoogle,
                                     onOpenCloudFolderPicker = launchCloudFolderPicker,
                                     onOpenCloudMultiPicker = launchCloudMultiPicker,
                                     onOpenCloudItem = viewModel::openCloudFile,
@@ -821,8 +860,8 @@ class MainActivity : FragmentActivity() {
                         onExtractZip = { item ->
                             viewModel.extractZip(item, state.currentPath)
                         },
-                        onPreviewZipEntry = { zipItem, entryPath ->
-                            viewModel.previewZipEntry(zipItem, entryPath)
+                        onPreviewZipEntry = { zipItem, entryPath, siblings ->
+                            viewModel.previewZipEntry(zipItem, entryPath, siblings)
                         },
                         onInstallApk = { item ->
                             viewModel.repo.installApk(File(item.path))

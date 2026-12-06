@@ -317,8 +317,7 @@ fun HomeScreen(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(13.dp),
-                                        color = Color.Transparent,
-                                        shadowElevation = 3.dp,
+                                        color = tile.badgeBg,
                                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
                                         modifier = Modifier.size(42.dp)
                                     ) {
@@ -326,8 +325,8 @@ fun HomeScreen(
                                             modifier = Modifier.background(
                                                 Brush.linearGradient(
                                                     colors = listOf(
-                                                        tile.badgeBg.copy(alpha = 0.85f),
-                                                        tile.badgeBg
+                                                        Color.White.copy(alpha = 0.14f),
+                                                        Color.Transparent
                                                     )
                                                 )
                                             ),
@@ -425,14 +424,15 @@ fun HomeScreen(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color.Transparent,
-                                        shadowElevation = 2.dp,
+                                        color = bgColor,
                                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.25f)),
                                         modifier = Modifier.size(38.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier.background(
-                                                Brush.linearGradient(colors = listOf(bgColor.copy(alpha = 0.85f), bgColor))
+                                                Brush.linearGradient(
+                                                    colors = listOf(Color.White.copy(alpha = 0.14f), Color.Transparent)
+                                                )
                                             ),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -534,15 +534,25 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                            val googleAcct = cloudAccounts.firstOrNull {
+                                it.provider.equals("Google Drive", ignoreCase = true)
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (cloudFilesCount > 0) "Google Drive & Cloud (${cloudFilesCount})" else "Google Drive & Cloud Browser",
+                                    when {
+                                        cloudFilesCount > 0 -> "Google Drive & Cloud (${cloudFilesCount})"
+                                        googleAcct != null -> "Google Drive Connected"
+                                        else -> "Google Drive & Cloud Browser"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    if (cloudFilesCount > 0) "$cloudFilesCount connected items · Browse inside Folio Files"
-                                    else "Grant access inside Folio Files to browse cloud folders & files",
+                                    when {
+                                        cloudFilesCount > 0 -> "$cloudFilesCount connected items · Browse inside Folio Files"
+                                        googleAcct != null -> "${googleAcct.accountLabel} · Tap to browse Drive"
+                                        else -> "Continue with Google or allow cloud folders inside Folio Files"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

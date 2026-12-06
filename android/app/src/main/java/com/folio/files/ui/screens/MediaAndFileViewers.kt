@@ -34,6 +34,9 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -80,6 +84,9 @@ import com.folio.files.data.repository.DeviceFileItem
 import com.folio.files.media.BackgroundAudioManager
 import com.folio.files.ui.ActiveViewer
 import com.folio.files.ui.components.PremiumFileIcon
+import com.folio.files.ui.components.ZipMediaThumbnail
+import com.folio.files.ui.components.isImageFileName
+import com.folio.files.ui.components.isVideoFileName
 import com.folio.files.ui.formatBytes
 import com.folio.files.ui.formatTimestamp
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +108,7 @@ fun ViewerHost(
     onClose: () -> Unit,
     onSaveText: (DeviceFileItem, String) -> Unit,
     onExtractZip: (DeviceFileItem) -> Unit,
-    onPreviewZipEntry: (DeviceFileItem, String) -> Unit,
+    onPreviewZipEntry: (DeviceFileItem, String, List<String>) -> Unit,
     onInstallApk: (DeviceFileItem) -> Unit,
     onShare: (DeviceFileItem) -> Unit,
     onToggleFavorite: (DeviceFileItem) -> Unit,
@@ -168,12 +175,30 @@ private fun ImageGalleryDialog(
     var pendingDelete by remember { mutableStateOf<DeviceFileItem?>(null) }
     var rotationDegrees by remember(pagerState.currentPage) { mutableFloatStateOf(0f) }
 
-    val dimensions by produceState<ImageDimensions?>(initialValue = null, key1 = current?.path) {
+    val dimensions by produceState<ImageDimensions?>(
+        initialValue = null,
+        key1 = current?.path,
+        key2 = current?.zipEntryPath
+    ) {
         value = current?.let { item ->
             withContext(Dispatchers.IO) {
                 runCatching {
+                    val file = if (
+                        item.zipSourcePath != null &&
+                        item.zipEntryPath != null &&
+                        !File(item.path).exists()
+                    ) {
+                        ZipAndApkEngine.extractZipEntryToCache(
+                            context = context,
+                            zipFile = File(item.zipSourcePath),
+                            entryPath = item.zipEntryPath
+                        ).getOrNull() ?: File(item.path)
+                    } else {
+                        File(item.path)
+                    }
+                    if (!file.exists()) return@runCatching null
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(item.path, opts)
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
                     if (opts.outWidth > 0 && opts.outHeight > 0) {
                         ImageDimensions(opts.outWidth, opts.outHeight)
                     } else null
@@ -245,20 +270,49 @@ private fun ImageGalleryDialog(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = File(galleryItems[page].path),
-                        contentDescription = galleryItems[page].name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offsetX,
-                                translationY = offsetY,
-                                rotationZ = activeRotation
-                            )
-                    )
+                    val pageItem = galleryItems[page]
+                    val resolvedFile by produceState<File?>(
+                        initialValue = File(pageItem.path).takeIf { it.exists() },
+                        key1 = pageItem.path,
+                        key2 = pageItem.zipEntryPath
+                    ) {
+                        val existing = File(pageItem.path)
+                        if (existing.exists() && existing.length() > 0L) {
+                            value = existing
+                            return@produceState
+                        }
+                        if (pageItem.zipSourcePath != null && pageItem.zipEntryPath != null) {
+                            val extracted = withContext(Dispatchers.IO) {
+                                ZipAndApkEngine.extractZipEntryToCache(
+                                    context = context,
+                                    zipFile = File(pageItem.zipSourcePath),
+                                    entryPath = pageItem.zipEntryPath
+                                ).getOrNull()
+                            }
+                            if (extracted != null && extracted.exists()) {
+                                value = extracted
+                            }
+                        }
+                    }
+
+                    if (resolvedFile == null) {
+                        CircularProgressIndicator(color = Color.White)
+                    } else {
+                        AsyncImage(
+                            model = resolvedFile,
+                            contentDescription = pageItem.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offsetX,
+                                    translationY = offsetY,
+                                    rotationZ = activeRotation
+                                )
+                        )
+                    }
                 }
             }
 
@@ -1017,22 +1071,24 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
     LaunchedEffect(item.path) {
         loading = true
         pages = withContext(Dispatchers.IO) {
-            val bitmaps = mutableListOf<Bitmap>()
-            val pfd = ParcelFileDescriptor.open(File(item.path), ParcelFileDescriptor.MODE_READ_ONLY)
-            PdfRenderer(pfd).use { renderer ->
-                totalPdfPages = renderer.pageCount
-                val count = renderer.pageCount.coerceAtMost(50)
-                for (i in 0 until count) {
-                    renderer.openPage(i).use { page ->
-                        val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bitmaps += bmp
+            runCatching {
+                val bitmaps = mutableListOf<Bitmap>()
+                val pfd = ParcelFileDescriptor.open(File(item.path), ParcelFileDescriptor.MODE_READ_ONLY)
+                PdfRenderer(pfd).use { renderer ->
+                    totalPdfPages = renderer.pageCount
+                    val count = renderer.pageCount.coerceAtMost(50)
+                    for (i in 0 until count) {
+                        renderer.openPage(i).use { page ->
+                            val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmaps += bmp
+                        }
                     }
                 }
-            }
-            pfd.close()
-            bitmaps
+                pfd.close()
+                bitmaps
+            }.getOrDefault(emptyList())
         }
         loading = false
     }
@@ -1046,6 +1102,14 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
             if (loading) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Color.White)
+                }
+            } else if (pages.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Unable to render PDF document.",
+                        color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             } else {
                 Box(
@@ -1091,26 +1155,66 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
                             }
                         }
                 ) {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = zoomScale,
-                                scaleY = zoomScale,
-                                translationX = panX,
-                                translationY = panY
-                            ),
-                        contentPadding = PaddingValues(0.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        userScrollEnabled = zoomScale <= 1.05f
-                    ) {
-                        items(pages) { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxWidth(),
-                                contentScale = ContentScale.FillWidth
-                            )
+                    if (pages.size == 1) {
+                        val bmp = pages.first()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(top = 64.dp, bottom = 56.dp, start = 14.dp, end = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .aspectRatio(
+                                        ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.2f)
+                                    )
+                                    .graphicsLayer(
+                                        scaleX = zoomScale,
+                                        scaleY = zoomScale,
+                                        translationX = panX,
+                                        translationY = panY
+                                    )
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = item.name,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = zoomScale,
+                                    scaleY = zoomScale,
+                                    translationX = panX,
+                                    translationY = panY
+                                ),
+                            contentPadding = PaddingValues(top = 84.dp, bottom = 72.dp, start = 12.dp, end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            userScrollEnabled = zoomScale <= 1.05f
+                        ) {
+                            items(pages) { bmp ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentScale = ContentScale.FillWidth
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1143,7 +1247,7 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
                         )
                         if (totalPdfPages > 0) {
                             Text(
-                                text = "${pages.size}/$totalPdfPages pages · ${(zoomScale * 100f).roundToInt()}%",
+                                text = "${pages.size}/$totalPdfPages ${if (totalPdfPages == 1) "page" else "pages"} · ${(zoomScale * 100f).roundToInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.72f)
                             )
@@ -1187,6 +1291,30 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
                     }
                 }
             }
+
+            AnimatedVisibility(
+                visible = showControls && totalPdfPages > 0,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xCC121418),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Text(
+                        text = if (totalPdfPages == 1) "Page 1 of 1 · ${(zoomScale * 100f).roundToInt()}%"
+                        else "${pages.size} of $totalPdfPages pages · ${(zoomScale * 100f).roundToInt()}%",
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -1209,9 +1337,10 @@ private fun TextViewerDialog(
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             topBar = {
                 TopAppBar(
-                    title = { Text(item.name, maxLines = 1) },
+                    title = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
                         IconButton(onClick = onClose) {
                             Icon(Icons.Outlined.Close, contentDescription = "Close")
@@ -1236,18 +1365,28 @@ private fun TextViewerDialog(
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
-                    modifier = Modifier.fillMaxSize().padding(pad).padding(12.dp)
+                    modifier = Modifier.fillMaxSize().padding(pad).padding(16.dp),
+                    shape = RoundedCornerShape(16.dp)
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(pad).padding(16.dp)
+                    modifier = Modifier.fillMaxSize().padding(pad),
+                    contentPadding = PaddingValues(16.dp)
                 ) {
                     item {
-                        Text(
-                            text = content,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Text(
+                                text = content,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                                modifier = Modifier.fillMaxWidth().padding(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1261,11 +1400,12 @@ private fun ZipViewerDialog(
     item: DeviceFileItem,
     onClose: () -> Unit,
     onExtract: (DeviceFileItem) -> Unit,
-    onPreviewEntry: (DeviceFileItem, String) -> Unit
+    onPreviewEntry: (DeviceFileItem, String, List<String>) -> Unit
 ) {
     var allEntries by remember { mutableStateOf<List<ZipNodeEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var currentPrefix by remember(item.path) { mutableStateOf("") }
+    var manualGridOverride by remember(item.path, currentPrefix) { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(item.path) {
         loading = true
@@ -1304,6 +1444,28 @@ private fun ZipViewerDialog(
         dirItems + directFiles.sortedBy { it.name.lowercase() }
     }
 
+    val hasMedia = remember(visibleNodes) {
+        visibleNodes.any { !it.isDirectory && (isImageFileName(it.name) || isVideoFileName(it.name)) }
+    }
+    val isGridMode = manualGridOverride ?: hasMedia
+
+    val openNodePreview: (ZipNodeEntry) -> Unit = { node ->
+        if (node.isDirectory) {
+            currentPrefix = node.path
+        } else {
+            val siblings = when {
+                isImageFileName(node.name) -> visibleNodes
+                    .filter { !it.isDirectory && isImageFileName(it.name) }
+                    .map { it.path }
+                isVideoFileName(node.name) -> visibleNodes
+                    .filter { !it.isDirectory && isVideoFileName(it.name) }
+                    .map { it.path }
+                else -> emptyList()
+            }
+            onPreviewEntry(item, node.path, siblings)
+        }
+    }
+
     val breadcrumbs = remember(currentPrefix) {
         if (currentPrefix.isBlank()) emptyList() else currentPrefix.split('/')
     }
@@ -1319,7 +1481,7 @@ private fun ZipViewerDialog(
                         Column {
                             Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${allEntries.count { !it.isDirectory }} files inside · Tap any file to preview",
+                                "${allEntries.count { !it.isDirectory }} files inside · Instant preview",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1340,6 +1502,12 @@ private fun ZipViewerDialog(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { manualGridOverride = !isGridMode }) {
+                            Icon(
+                                imageVector = if (isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                                contentDescription = if (isGridMode) "Switch to list view" else "Switch to grid view"
+                            )
+                        }
                         Button(
                             onClick = { onExtract(item) },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1406,6 +1574,95 @@ private fun ZipViewerDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                } else if (isGridMode) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 104.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        gridItems(visibleNodes, key = { it.path + it.isDirectory }) { node ->
+                            val iconItem = DeviceFileItem(
+                                path = node.path,
+                                name = node.name,
+                                isDirectory = node.isDirectory,
+                                sizeBytes = node.sizeBytes,
+                                modifiedAt = 0L,
+                                mimeType = if (node.isDirectory) "inode/directory" else "*/*",
+                                isHidden = false
+                            )
+                            val isImg = !node.isDirectory && isImageFileName(node.name)
+                            val isVid = !node.isDirectory && isVideoFileName(node.name)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { openNodePreview(node) }
+                            ) {
+                                Column {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isImg || isVid) {
+                                            ZipMediaThumbnail(
+                                                zipPath = item.path,
+                                                entryPath = node.path,
+                                                isVideo = isVid,
+                                                contentDescription = node.name,
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                PremiumFileIcon(item = iconItem, size = 46.dp)
+                                            }
+                                            if (isVid) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color.Black.copy(alpha = 0.6f),
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            Icons.Outlined.PlayArrow,
+                                                            contentDescription = null,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            PremiumFileIcon(item = iconItem, size = 50.dp)
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = node.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (node.isDirectory) "Folder" else formatBytes(node.sizeBytes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -1422,6 +1679,8 @@ private fun ZipViewerDialog(
                                 mimeType = if (node.isDirectory) "inode/directory" else "*/*",
                                 isHidden = false
                             )
+                            val isImg = !node.isDirectory && isImageFileName(node.name)
+                            val isVid = !node.isDirectory && isVideoFileName(node.name)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -1429,17 +1688,48 @@ private fun ZipViewerDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        if (node.isDirectory) {
-                                            currentPrefix = node.path
-                                        } else {
-                                            onPreviewEntry(item, node.path)
-                                        }
-                                    }
+                                    .clickable { openNodePreview(node) }
                             ) {
                                 ListItem(
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                    leadingContent = { PremiumFileIcon(item = iconItem, size = 40.dp) },
+                                    leadingContent = {
+                                        if (isImg || isVid) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(12.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                ZipMediaThumbnail(
+                                                    zipPath = item.path,
+                                                    entryPath = node.path,
+                                                    isVideo = isVid,
+                                                    contentDescription = node.name,
+                                                    modifier = Modifier.fillMaxSize()
+                                                ) {
+                                                    PremiumFileIcon(item = iconItem, size = 44.dp)
+                                                }
+                                                if (isVid) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = Color.Black.copy(alpha = 0.58f),
+                                                        modifier = Modifier.size(22.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Outlined.PlayArrow,
+                                                                contentDescription = null,
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            PremiumFileIcon(item = iconItem, size = 42.dp)
+                                        }
+                                    },
                                     headlineContent = {
                                         Text(
                                             node.name,
@@ -1451,7 +1741,7 @@ private fun ZipViewerDialog(
                                     supportingContent = {
                                         Text(
                                             if (node.isDirectory) "Folder inside archive"
-                                            else "${formatBytes(node.sizeBytes)} · Tap to preview",
+                                            else "${formatBytes(node.sizeBytes)} · Tap to open",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

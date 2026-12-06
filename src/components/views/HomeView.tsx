@@ -38,6 +38,7 @@ interface HomeViewProps {
   sources: SourceShortcut[];
   cloudAccounts: CloudAccount[];
   cloudFilesCount: number;
+  googleEmail?: string | null;
   settings: AppSettings;
   onOpenCategory: (category: SmartCategoryId) => void;
   onOpenVolume: (volume: StorageVolume) => void;
@@ -69,6 +70,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   sources,
   cloudAccounts,
   cloudFilesCount,
+  googleEmail,
   settings,
   onOpenCategory,
   onOpenVolume,
@@ -312,16 +314,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                {cloudFilesCount > 0
+                {googleEmail
+                  ? 'Google Drive Connected'
+                  : cloudFilesCount > 0
                   ? `Cloud Drives (${cloudFilesCount} ${cloudFilesCount === 1 ? 'file' : 'files'})`
                   : cloudAccounts.length > 0
                   ? `Connected Cloud Drives (${cloudAccounts.length})`
-                  : 'Connect Cloud Drive'}
+                  : 'Connect Google Drive & Cloud'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {cloudAccounts.length > 0
+                {googleEmail
+                  ? `${googleEmail} · Tap to browse My Drive`
+                  : cloudAccounts.length > 0
                   ? cloudAccounts.map((a) => a.displayName).join(', ')
-                  : 'In-app Google Drive, OneDrive & Dropbox browser'}
+                  : 'Continue with Google Drive, OneDrive & Dropbox'}
               </p>
             </div>
           </div>

@@ -116,6 +116,24 @@ object ZipAndApkEngine {
         }
     }
 
+    fun getZipPreviewCacheFile(
+        context: Context,
+        zipFile: File,
+        entryPath: String
+    ): File {
+        val cleanTarget = entryPath.trim('/').replace('\\', '/')
+        val previewRoot = File(
+            context.cacheDir,
+            "zip_preview/${zipFile.absolutePath.hashCode().toUInt()}_${zipFile.lastModified()}"
+        ).apply { mkdirs() }
+        val canonicalRoot = previewRoot.canonicalPath
+        val outFile = File(previewRoot, cleanTarget)
+        if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
+            throw SecurityException("Blocked Zip Slip path traversal: $entryPath")
+        }
+        return outFile
+    }
+
     suspend fun extractZipEntryToCache(
         context: Context,
         zipFile: File,
@@ -123,15 +141,7 @@ object ZipAndApkEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTarget = entryPath.trim('/').replace('\\', '/')
-            val previewRoot = File(
-                context.cacheDir,
-                "zip_preview/${zipFile.absolutePath.hashCode().toUInt()}_${zipFile.lastModified()}"
-            ).apply { mkdirs() }
-            val canonicalRoot = previewRoot.canonicalPath
-            val outFile = File(previewRoot, cleanTarget)
-            if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
-                throw SecurityException("Blocked Zip Slip path traversal: $entryPath")
-            }
+            val outFile = getZipPreviewCacheFile(context, zipFile, entryPath)
             if (outFile.exists() && outFile.isFile && outFile.length() > 0L) {
                 return@runCatching outFile
             }

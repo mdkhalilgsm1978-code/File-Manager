@@ -9,6 +9,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,13 +27,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folio.files.data.db.*
 import com.folio.files.data.repository.DeviceFileItem
@@ -96,6 +102,7 @@ fun ToolsScreen(
     cloudAccounts: List<CloudAccountEntity>,
     cloudFiles: List<CloudFileEntity>,
     onNavigateSubScreen: (ToolSubScreen) -> Unit,
+    onContinueWithGoogle: () -> Unit,
     onOpenCloudFolderPicker: (String) -> Unit,
     onOpenCloudMultiPicker: (String) -> Unit,
     onOpenCloudItem: (CloudFileEntity) -> Unit,
@@ -196,19 +203,11 @@ fun ToolsScreen(
                             Surface(
                                 modifier = Modifier.size(48.dp),
                                 shape = RoundedCornerShape(15.dp),
-                                color = Color.Transparent,
-                                shadowElevation = 2.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                 border = BorderStroke(1.dp, card.iconTint.copy(alpha = 0.25f))
                             ) {
                                 Box(
-                                    modifier = Modifier.background(
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                card.iconTint.copy(alpha = 0.22f),
-                                                card.iconTint.copy(alpha = 0.08f)
-                                            )
-                                        )
-                                    ),
+                                    modifier = Modifier.background(card.iconTint.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(card.icon, contentDescription = null, tint = card.iconTint, modifier = Modifier.size(24.dp))
@@ -313,6 +312,9 @@ fun ToolsScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     item {
+                        val googleAccount = cloudAccounts.firstOrNull {
+                            it.provider.equals("Google Drive", ignoreCase = true)
+                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(22.dp),
@@ -320,44 +322,86 @@ fun ToolsScreen(
                         ) {
                             Column(
                                 modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                        modifier = Modifier.size(38.dp)
+                                        shape = CircleShape,
+                                        color = Color.White,
+                                        modifier = Modifier.size(40.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
+                                            GoogleGLogo(size = 20.dp)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (googleAccount != null) {
+                                                googleAccount.displayName
+                                            } else {
+                                                "Google Drive & Cloud"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (googleAccount != null) {
+                                                "${googleAccount.accountLabel} · Connected"
+                                            } else {
+                                                "Sign in or allow Drive access inside Folio Files"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (googleAccount != null) {
+                                        IconButton(onClick = { onRemoveCloudAccount(googleAccount.id) }) {
                                             Icon(
-                                                Icons.Outlined.CloudDone,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
+                                                Icons.Outlined.Logout,
+                                                contentDescription = "Sign out Google",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
                                         }
                                     }
-                                    Column {
-                                        Text(
-                                            "In-App Google Drive & Cloud Browser",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Text(
-                                            "Permission stays inside Folio Files",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                                        )
+                                }
+
+                                if (googleAccount == null) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White,
+                                        border = BorderStroke(1.dp, Color(0xFFDADCE0)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(CircleShape)
+                                            .clickable(onClick = onContinueWithGoogle)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            GoogleGLogo(size = 18.dp)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                text = "Continue with Google",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF1F1F1F)
+                                            )
+                                        }
                                     }
                                 }
-                                Text(
-                                    "Grant folder or file permission to view and open your Google Drive, OneDrive, or Dropbox files right here without leaving the app.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
-                                )
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -370,7 +414,10 @@ fun ToolsScreen(
                                     ) {
                                         Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(17.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Allow Folder", maxLines = 1)
+                                        Text(
+                                            if (googleAccount != null) "Browse Drive" else "Allow Folder",
+                                            maxLines = 1
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = { onOpenCloudMultiPicker("Cloud Storage") },
@@ -941,15 +988,14 @@ fun ToolsScreen(
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(24.dp),
-                                        color = Color.Transparent,
-                                        shadowElevation = 6.dp,
+                                        color = Color(0xFF6D28D9),
                                         border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.45f)),
                                         modifier = Modifier.size(68.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier.background(
                                                 Brush.linearGradient(
-                                                    colors = listOf(Color(0xFF6D28D9), Color(0xFF4F46E5))
+                                                    colors = listOf(Color(0xFF7C3AED), Color(0xFF4F46E5))
                                                 )
                                             ),
                                             contentAlignment = Alignment.Center
@@ -1243,3 +1289,63 @@ private fun EmptyToolCard(title: String, subtitle: String) {
         }
     }
 }
+
+@Composable
+private fun GoogleGLogo(size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val strokeWidth = this.size.minDimension * 0.21f
+        val pad = strokeWidth / 2f
+        val arcSize = Size(this.size.width - strokeWidth, this.size.height - strokeWidth)
+        val topLeft = Offset(pad, pad)
+
+        // Top red arc
+        drawArc(
+            color = Color(0xFFEA4335),
+            startAngle = -145f,
+            sweepAngle = 100f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Left yellow arc
+        drawArc(
+            color = Color(0xFFFBBC05),
+            startAngle = 140f,
+            sweepAngle = 75f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Bottom green arc
+        drawArc(
+            color = Color(0xFF34A853),
+            startAngle = 45f,
+            sweepAngle = 95f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Right blue arc
+        drawArc(
+            color = Color(0xFF4285F4),
+            startAngle = -5f,
+            sweepAngle = 55f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Horizontal blue bar
+        drawLine(
+            color = Color(0xFF4285F4),
+            start = Offset(this.size.width * 0.50f, this.size.height * 0.50f),
+            end = Offset(this.size.width - pad * 0.4f, this.size.height * 0.50f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Butt
+        )
+    }
+}
+

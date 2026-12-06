@@ -80,8 +80,20 @@ import {
   toggleFavorite,
   uninstallInstalledApp,
 } from './services/storageDb';
+import type { User } from 'firebase/auth';
+import {
+  DriveFileEntry,
+  downloadDriveFileBlob,
+  initGoogleAuth,
+  signInWithGoogle,
+  signOutGoogle,
+} from './services/googleDriveService';
+import {
+  registerLazyPreviewBlobLoader,
+  registerTempPreviewBlob,
+} from './services/archiveService';
 import { shareFileBlob, triggerBlobDownload } from './services/localMountService';
-import { classifyFileKind, getExtension, isTextEditable, sortEntries } from './utils/formatters';
+import { classifyFileKind, getExtension, inferMimeType, isTextEditable, sortEntries } from './utils/formatters';
 import { FolioLogoSvg } from './components/FileIcon';
 import { HomeView } from './components/views/HomeView';
 import { RecentsView } from './components/views/RecentsView';
@@ -155,6 +167,8 @@ export default function App() {
   const [selectedTagEntries, setSelectedTagEntries] = useState<FileEntry[]>([]);
   const [cloudAccounts, setCloudAccounts] = useState<CloudAccount[]>([]);
   const [cloudFiles, setCloudFiles] = useState<CloudFileItem[]>([]);
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [hasGoogleToken, setHasGoogleToken] = useState(false);
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [installedApps, setInstalledApps] = useState<InstalledAppItem[]>([]);
   const [apkTab, setApkTab] = useState<'not_installed' | 'installed'>('not_installed');
@@ -276,6 +290,14 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     await Promise.all([refreshSummaries(settings), refreshBrowseEntries(settings)]);
   }, [refreshSummaries, refreshBrowseEntries, settings]);
+
+  // Google Auth session listener (in-memory token only)
+  useEffect(() => {
+    return initGoogleAuth((session) => {
+      setGoogleUser(session.user);
+      setHasGoogleToken(session.hasToken);
+    });
+  }, []);
 
   // Boot sequence
   useEffect(() => {
@@ -733,6 +755,7 @@ export default function App() {
               sources={sources}
               cloudAccounts={cloudAccounts}
               cloudFilesCount={cloudFiles.length}
+              googleEmail={hasGoogleToken ? googleUser?.email || googleUser?.displayName || null : null}
               settings={settings}
               onOpenCategory={(cat) => {
                 setRawEntries([]);
@@ -899,6 +922,82 @@ export default function App() {
               favorites={favoriteFiles}
               cloudAccounts={cloudAccounts}
               cloudFiles={cloudFiles}
+              googleUser={googleUser}
+              hasGoogleToken={hasGoogleToken}
+              onGoogleSignIn={async () => {
+                try {
+                  const res = await signInWithGoogle();
+                  setGoogleUser(res.user);
+                  setHasGoogleToken(true);
+                  notify(`Signed in as ${res.user.email || res.user.displayName || 'Google user'}.`);
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Google sign-in cancelled.');
+                }
+              }}
+              onGoogleSignOut={async () => {
+                await signOutGoogle();
+                setGoogleUser(null);
+                setHasGoogleToken(false);
+                notify('Signed out of Google Drive.');
+              }}
+              onPreviewDriveFile={async (driveFile, siblings) => {
+                try {
+                  const { blob, effectiveName, effectiveMimeType } = await downloadDriveFileBlob(driveFile);
+                  const tempKey = registerTempPreviewBlob(blob);
+                  const toVirtualEntry = (df: DriveFileEntry, key: string, nameOverride?: string, mimeOverride?: string, sizeOverride?: number): FileEntry => {
+                    const finalName = nameOverride || df.name;
+                    const finalMime = mimeOverride || df.mimeType || inferMimeType(finalName, false);
+                    return {
+                      id: `zip_preview_drive_${df.id}`,
+                      name: finalName,
+                      parentId: null,
+                      volume: 'internal',
+                      path: `/Google Drive/${finalName}`,
+                      isFolder: false,
+                      mimeType: finalMime,
+                      extension: getExtension(finalName),
+                      kind: classifyFileKind(finalName, finalMime, false),
+                      size: sizeOverride ?? df.size,
+                      createdAt: Date.now(),
+                      modifiedAt: df.modifiedTime ? new Date(df.modifiedTime).getTime() : Date.now(),
+                      isHidden: false,
+                      isFavorite: false,
+                      inTrash: false,
+                      inSecureFolder: false,
+                      blobKey: key,
+                    };
+                  };
+                  const clickedEntry = toVirtualEntry(driveFile, tempKey, effectiveName, effectiveMimeType, blob.size);
+                  let contextList: FileEntry[] = [clickedEntry];
+                  if (clickedEntry.kind === 'image' && siblings && siblings.length > 1) {
+                    const imgSibs = siblings.filter(
+                      (s) => !s.isFolder && classifyFileKind(s.name, s.mimeType, false) === 'image'
+                    );
+                    contextList = imgSibs.map((sib) => {
+                      if (sib.id === driveFile.id) return clickedEntry;
+                      const lazyKey = registerLazyPreviewBlobLoader(async () => {
+                        const res = await downloadDriveFileBlob(sib);
+                        return res.blob;
+                      });
+                      return toVirtualEntry(sib, lazyKey);
+                    });
+                  }
+                  await handleOpenEntry(clickedEntry, contextList);
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Unable to preview Google Drive file.');
+                }
+              }}
+              onSaveDriveFileOffline={async (driveFile) => {
+                try {
+                  const { blob, effectiveName, effectiveMimeType } = await downloadDriveFileBlob(driveFile);
+                  const f = new File([blob], effectiveName, { type: effectiveMimeType });
+                  await importFiles([f], 'dir_downloads', 'internal');
+                  await refreshAll();
+                  notify(`Saved "${effectiveName}" to Downloads.`);
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Unable to save Google Drive file offline.');
+                }
+              }}
               settings={settings}
               onUpdateSettings={updateSettings}
               onAddCloudAccount={async (acct) => {
@@ -1066,8 +1165,8 @@ export default function App() {
             setZipViewer(null);
             setDestState({ kind: 'extract', entry, selectedPaths });
           }}
-          onPreviewEntry={(virtualEntry) => {
-            handleOpenEntry(virtualEntry, [virtualEntry]);
+          onPreviewEntry={(virtualEntry, contextList) => {
+            handleOpenEntry(virtualEntry, contextList || [virtualEntry]);
           }}
         />
       )}

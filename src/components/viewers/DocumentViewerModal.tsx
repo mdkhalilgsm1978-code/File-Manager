@@ -83,7 +83,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
   return (
     <div
-      className="relative bg-white overflow-hidden shrink-0"
+      className="relative bg-white rounded-lg shadow-2xl overflow-hidden shrink-0"
       style={{ width: `${dims.w}px`, height: `${dims.h}px` }}
     >
       <canvas ref={canvasRef} className="w-full h-full block" />
@@ -348,14 +348,18 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
               {error}
             </div>
           ) : pdfDoc ? (
-            <div className="min-w-full min-h-full pt-14 flex flex-col items-center gap-[2px]">
+            <div
+              className={`min-w-full min-h-full flex flex-col items-center ${
+                numPages === 1 ? 'justify-center' : ''
+              } py-20 px-4 gap-4`}
+            >
               {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
                 <PdfPageCanvas
                   key={pageNum}
                   doc={pdfDoc}
                   pageNumber={pageNum}
                   zoom={zoom}
-                  containerWidth={containerWidth}
+                  containerWidth={Math.max(280, containerWidth - 32)}
                 />
               ))}
             </div>

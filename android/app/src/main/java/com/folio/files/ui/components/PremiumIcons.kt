@@ -1,6 +1,7 @@
 package com.folio.files.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.os.Build
@@ -42,11 +43,31 @@ import androidx.compose.ui.unit.dp
 import com.folio.files.data.archive.ZipAndApkEngine
 import com.folio.files.data.repository.DeviceFileItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class FolderBadgeType {
     NONE, DOWNLOADS, CAMERA, MUSIC, DOCS, ARCHIVES, HIDDEN
+}
+
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "svg", "avif", "ico")
+private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v", "flv", "wmv")
+private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma", "aiff")
+private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz")
+private val SPREADSHEET_EXTENSIONS = setOf("csv", "xls", "xlsx", "ods", "tsv")
+private val CODE_EXTENSIONS = setOf("json", "xml", "kt", "kts", "md", "html", "htm", "css", "js", "jsx", "ts", "tsx", "py", "java", "c", "cpp", "h", "yaml", "yml", "sh")
+private val DOC_EXTENSIONS = setOf("txt", "doc", "docx", "ppt", "pptx", "rtf", "log", "odt")
+
+fun isImageFileName(name: String, mimeType: String = ""): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in IMAGE_EXTENSIONS || mimeType.startsWith("image/")
+}
+
+fun isVideoFileName(name: String, mimeType: String = ""): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in VIDEO_EXTENSIONS || mimeType.startsWith("video/")
 }
 
 private object VideoThumbnailCache {
@@ -64,6 +85,100 @@ private object ApkIconCache {
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bmp: Bitmap) {
         cache.put(key, bmp)
+    }
+}
+
+private object ZipPreviewBitmapCache {
+    private val cache = object : LruCache<String, Bitmap>(72) {}
+    val semaphore = Semaphore(3)
+
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bmp: Bitmap) {
+        cache.put(key, bmp)
+    }
+}
+
+private fun decodeSampledBitmap(file: File, reqWidth: Int, reqHeight: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    var inSampleSize = 1
+    if (bounds.outHeight > reqHeight || bounds.outWidth > reqWidth) {
+        val halfHeight = bounds.outHeight / 2
+        val halfWidth = bounds.outWidth / 2
+        while (
+            halfHeight / inSampleSize >= reqHeight &&
+            halfWidth / inSampleSize >= reqWidth
+        ) {
+            inSampleSize *= 2
+        }
+    }
+    val opts = BitmapFactory.Options().apply {
+        this.inSampleSize = inSampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)
+}
+
+@Composable
+fun ZipMediaThumbnail(
+    zipPath: String,
+    entryPath: String,
+    isVideo: Boolean,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    fallback: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val cacheKey = "$zipPath::$entryPath"
+    val cached = ZipPreviewBitmapCache.get(cacheKey)
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = zipPath, key2 = entryPath) {
+        ZipPreviewBitmapCache.get(cacheKey)?.let {
+            value = it
+            return@produceState
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            ZipPreviewBitmapCache.semaphore.withPermit {
+                ZipPreviewBitmapCache.get(cacheKey)?.let { return@withPermit it }
+                runCatching {
+                    val extracted = ZipAndApkEngine.extractZipEntryToCache(
+                        context = context,
+                        zipFile = File(zipPath),
+                        entryPath = entryPath
+                    ).getOrNull() ?: return@runCatching null
+
+                    val bmp = if (isVideo) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ThumbnailUtils.createVideoThumbnail(extracted, AndroidSize(280, 280), null)
+                        } else {
+                            val retriever = MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(extracted.absolutePath)
+                                retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                    ?: retriever.frameAtTime
+                            } finally {
+                                runCatching { retriever.release() }
+                            }
+                        }
+                    } else {
+                        decodeSampledBitmap(extracted, 280, 280)
+                    }
+                    bmp?.also { ZipPreviewBitmapCache.put(cacheKey, it) }
+                }.getOrNull()
+            }
+        }
+        value = loaded
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        fallback()
     }
 }
 
@@ -206,7 +321,6 @@ fun FolioAppBarIcon(size: Dp = 30.dp) {
             size = Size(w, h),
             cornerRadius = CornerRadius(w * 0.28f, w * 0.28f)
         )
-        // Top rim highlight for 3D bevel
         drawRoundRect(
             brush = Brush.verticalGradient(
                 colors = listOf(Color.White.copy(alpha = 0.45f), Color.Transparent)
@@ -215,7 +329,6 @@ fun FolioAppBarIcon(size: Dp = 30.dp) {
             size = Size(w * 0.92f, h * 0.42f),
             cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
         )
-        // Outer white folder silhouette matching launcher icon
         val folder = Path().apply {
             moveTo(w * 0.22f, h * 0.29f)
             lineTo(w * 0.44f, h * 0.29f)
@@ -226,7 +339,6 @@ fun FolioAppBarIcon(size: Dp = 30.dp) {
             close()
         }
         drawPath(folder, color = Color.White)
-        // Inner blue accent lines
         drawRoundRect(
             color = Color(0xFF93C5FD),
             topLeft = Offset(w * 0.31f, h * 0.45f),
@@ -252,7 +364,6 @@ fun ManilaFolderIcon(
             val w = this.size.width
             val h = this.size.height
 
-            // Soft ground shadow
             drawRoundRect(
                 color = Color(0x280F172A),
                 topLeft = Offset(w * 0.14f, h * 0.80f),
@@ -260,7 +371,6 @@ fun ManilaFolderIcon(
                 cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
             )
 
-            // Folder rear tab + body gradient
             val backPath = Path().apply {
                 moveTo(w * 0.12f, h * 0.16f)
                 lineTo(w * 0.39f, h * 0.16f)
@@ -277,7 +387,6 @@ fun ManilaFolderIcon(
                 )
             )
 
-            // Crisp tucked document sheets
             drawRoundRect(
                 color = Color(0xFFE2E8F0),
                 topLeft = Offset(w * 0.30f, h * 0.20f),
@@ -291,7 +400,6 @@ fun ManilaFolderIcon(
                 cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
             )
 
-            // 3D front flap with multi-stop warm gradient
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(Color(0xFFF3C68A), Color(0xFFE2A863), Color(0xFFC88B44))
@@ -300,14 +408,12 @@ fun ManilaFolderIcon(
                 size = Size(w * 0.74f, h * 0.54f),
                 cornerRadius = CornerRadius(w * 0.09f, w * 0.09f)
             )
-            // Specular top bevel line
             drawRoundRect(
                 color = Color.White.copy(alpha = 0.42f),
                 topLeft = Offset(w * 0.14f, h * 0.32f),
                 size = Size(w * 0.70f, h * 0.035f),
                 cornerRadius = CornerRadius(w * 0.02f, w * 0.02f)
             )
-            // Bottom depth rim
             drawRoundRect(
                 color = Color(0xFFAE7332),
                 topLeft = Offset(w * 0.12f, h * 0.79f),
@@ -520,19 +626,11 @@ fun SquircleIconTile(
     Surface(
         modifier = Modifier.size(size),
         shape = RoundedCornerShape(16.dp),
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.22f)),
-        shadowElevation = 2.dp
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.24f))
     ) {
         Box(
-            modifier = Modifier.background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        tint.copy(alpha = 0.16f),
-                        MaterialTheme.colorScheme.surfaceContainerLowest
-                    )
-                )
-            ),
+            modifier = Modifier.background(tint.copy(alpha = 0.13f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -542,6 +640,22 @@ fun SquircleIconTile(
                 modifier = Modifier.size(iconSize)
             )
         }
+    }
+}
+
+fun resolveFileVisual(item: DeviceFileItem): Pair<ImageVector, Color> {
+    val ext = File(item.name.ifBlank { item.path }).extension.lowercase()
+    return when {
+        ext in IMAGE_EXTENSIONS || item.mimeType.startsWith("image/") -> Icons.Outlined.Image to Color(0xFF7E22CE)
+        ext in AUDIO_EXTENSIONS || item.mimeType.startsWith("audio/") -> Icons.Outlined.MusicNote to Color(0xFF0D9488)
+        ext in VIDEO_EXTENSIONS || item.mimeType.startsWith("video/") -> Icons.Outlined.Theaters to Color(0xFFDC2626)
+        ext == "apk" || item.mimeType == "application/vnd.android.package-archive" -> Icons.Outlined.Android to Color(0xFF16A34A)
+        ext in ARCHIVE_EXTENSIONS || item.mimeType.contains("zip") || item.mimeType.contains("rar") -> Icons.Outlined.FolderZip to Color(0xFFD97706)
+        ext == "pdf" || item.mimeType == "application/pdf" -> Icons.Outlined.PictureAsPdf to Color(0xFFDC2626)
+        ext in SPREADSHEET_EXTENSIONS -> Icons.Outlined.TableChart to Color(0xFF059669)
+        ext in CODE_EXTENSIONS -> Icons.Outlined.Code to Color(0xFFD97706)
+        ext in DOC_EXTENSIONS || item.mimeType.startsWith("text/") -> Icons.Outlined.Notes to Color(0xFF2563EB)
+        else -> Icons.Outlined.InsertDriveFile to Color(0xFF475569)
     }
 }
 
@@ -562,7 +676,7 @@ fun PremiumFileIcon(item: DeviceFileItem, size: Dp = 44.dp) {
         return
     }
 
-    val ext = File(item.path).extension.lowercase()
+    val ext = File(item.name.ifBlank { item.path }).extension.lowercase()
     if (ext == "apk") {
         ApkThumbnailImage(
             apkPath = item.path,
@@ -581,17 +695,7 @@ fun PremiumFileIcon(item: DeviceFileItem, size: Dp = 44.dp) {
         return
     }
 
-    val (icon, tint) = when {
-        item.mimeType.startsWith("image/") -> Icons.Outlined.Image to Color(0xFF7E22CE)
-        item.mimeType.startsWith("audio/") -> Icons.Outlined.MusicNote to Color(0xFF0D9488)
-        item.mimeType.startsWith("video/") -> Icons.Outlined.Theaters to Color(0xFFDC2626)
-        ext in setOf("zip", "rar", "7z", "tar", "gz") -> Icons.Outlined.FolderZip to Color(0xFFD97706)
-        ext == "pdf" -> Icons.Outlined.PictureAsPdf to Color(0xFFDC2626)
-        ext in setOf("csv", "xls", "xlsx") -> Icons.Outlined.TableChart to Color(0xFF059669)
-        ext in setOf("json", "xml", "kt", "kts", "md") -> Icons.Outlined.Code to Color(0xFFD97706)
-        ext in setOf("txt", "doc", "docx", "ppt", "pptx") -> Icons.Outlined.Notes to Color(0xFF2563EB)
-        else -> Icons.Outlined.InsertDriveFile to Color(0xFF64748B)
-    }
+    val (icon, tint) = resolveFileVisual(item)
 
     SquircleIconTile(
         icon = icon,

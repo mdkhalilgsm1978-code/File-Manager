@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Bell,
   Download,
-  Edit3,
   Fingerprint,
   HardDrive,
   Info,
@@ -44,8 +43,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [clearing, setClearing] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [editingRepo, setEditingRepo] = useState(false);
-  const [repoDraft, setRepoDraft] = useState(settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles');
   const [latestRelease, setLatestRelease] = useState<{
     tagName: string;
     notes: string;
@@ -551,71 +548,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-            <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+            <span>{checkingUpdate ? 'Checking...' : 'Check Updates'}</span>
           </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-[#222228]">
-          {editingRepo ? (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const cleaned = repoDraft
-                  .trim()
-                  .replace(/^https:\/\/github\.com\//, '')
-                  .replace(/^\/+|\/+$/g, '');
-                if (cleaned.includes('/')) {
-                  await onUpdateSettings({ githubRepo: cleaned });
-                  setRepoDraft(cleaned);
-                  setEditingRepo(false);
-                  onNotify('Update repository saved.');
-                } else {
-                  onNotify('Enter repository as owner/repo.');
-                }
-              }}
-              className="flex flex-wrap items-center gap-2 w-full"
-            >
-              <input
-                type="text"
-                value={repoDraft}
-                onChange={(e) => setRepoDraft(e.target.value)}
-                placeholder="owner/repo"
-                className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-xs font-mono-tabular"
-              />
-              <button
-                type="submit"
-                className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-medium"
-              >
-                Save
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRepoDraft(settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles');
-                  setEditingRepo(false);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium"
-              >
-                Cancel
-              </button>
-            </form>
-          ) : (
-            <>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
-                Source: {settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles'}
-              </p>
-              <button
-                onClick={() => {
-                  setRepoDraft(settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles');
-                  setEditingRepo(true);
-                }}
-                className="text-xs font-medium text-blue-600 dark:text-blue-400 inline-flex items-center gap-1"
-              >
-                <Edit3 className="w-3 h-3" />
-                Change Source
-              </button>
-            </>
-          )}
         </div>
 
         {latestRelease && (

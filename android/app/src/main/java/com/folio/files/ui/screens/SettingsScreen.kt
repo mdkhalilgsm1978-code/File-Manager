@@ -30,8 +30,6 @@ fun SettingsScreen(
     val prefs = state.preferences
     var showAboutDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
-    var showRepoDialog by remember { mutableStateOf(false) }
-    var draftRepo by remember(prefs.githubRepo) { mutableStateOf(prefs.githubRepo) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -235,7 +233,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Folio Files · Version 1 (v${BuildConfig.VERSION_NAME})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                "Source: ${prefs.githubRepo}",
+                                "Tap to check for new releases",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -253,24 +251,6 @@ fun SettingsScreen(
                                 Text("Check Updates")
                             }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                draftRepo = prefs.githubRepo
-                                showRepoDialog = true
-                            }
-                            .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Text(
-                            "Change GitHub Repository",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -305,42 +285,6 @@ fun SettingsScreen(
                 }
             }
         }
-    }
-
-    if (showRepoDialog) {
-        AlertDialog(
-            onDismissRequest = { showRepoDialog = false },
-            title = { Text("GitHub Update Source") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter owner/repository (for example: mdkhalilgsm1978-code/File_Manager).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = draftRepo,
-                        onValueChange = { draftRepo = it },
-                        label = { Text("Repository") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = draftRepo.contains('/'),
-                    onClick = {
-                        onUpdatePreferences { it.copy(githubRepo = draftRepo.trim()) }
-                        showRepoDialog = false
-                        onCheckUpdates()
-                    }
-                ) { Text("Save & Check") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRepoDialog = false }) { Text("Cancel") }
-            }
-        )
     }
 
     if (showAboutDialog) {

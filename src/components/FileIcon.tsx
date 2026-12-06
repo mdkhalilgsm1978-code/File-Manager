@@ -459,7 +459,7 @@ export const FileIcon: React.FC<FileIconProps> = ({
   if (kind === 'document') {
     if (extension === 'pdf') return <SquircleGlyph variant="pdf" size={size} />;
     if (['csv', 'xls', 'xlsx'].includes(extension)) return <SquircleGlyph variant="sheet" size={size} />;
-    if (['json', 'xml', 'kt', 'kts', 'ts', 'tsx', 'html', 'css', 'md'].includes(extension)) {
+    if (['json', 'xml', 'kt', 'kts', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'py', 'java', 'c', 'cpp', 'h', 'yaml', 'yml', 'sh', 'html', 'htm', 'css', 'md'].includes(extension)) {
       return <SquircleGlyph variant="code" size={size} />;
     }
     return <SquircleGlyph variant="documents" size={size} />;

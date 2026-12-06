@@ -69,20 +69,24 @@ export function getExtension(name: string): string {
   return base.slice(idx + 1).toLowerCase();
 }
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg', 'heic', 'avif']);
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', '3gp']);
-const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus']);
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg', 'heic', 'heif', 'avif', 'ico']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', '3gp', 'flv', 'wmv']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'wma', 'aiff']);
 const DOC_EXTS = new Set([
   'pdf',
   'doc',
   'docx',
   'txt',
+  'rtf',
+  'odt',
   'md',
   'xls',
   'xlsx',
+  'ods',
   'ppt',
   'pptx',
   'csv',
+  'tsv',
   'json',
   'xml',
   'log',
@@ -90,10 +94,22 @@ const DOC_EXTS = new Set([
   'kts',
   'ts',
   'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'py',
+  'java',
+  'c',
+  'cpp',
+  'h',
+  'yaml',
+  'yml',
+  'sh',
   'html',
+  'htm',
   'css',
 ]);
-const ARCHIVE_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2']);
+const ARCHIVE_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz']);
 
 export function classifyFileKind(name: string, mimeType: string, isFolder: boolean): FileKind {
   if (isFolder) return 'folder';
@@ -116,15 +132,22 @@ export function inferMimeType(name: string, isFolder: boolean): string {
     png: 'image/png',
     webp: 'image/webp',
     gif: 'image/gif',
+    bmp: 'image/bmp',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    avif: 'image/avif',
     svg: 'image/svg+xml',
     mp4: 'video/mp4',
     webm: 'video/webm',
     mov: 'video/quicktime',
+    mkv: 'video/x-matroska',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
     ogg: 'audio/ogg',
     m4a: 'audio/mp4',
     flac: 'audio/flac',
+    aac: 'audio/aac',
+    opus: 'audio/opus',
     pdf: 'application/pdf',
     txt: 'text/plain',
     md: 'text/markdown',
@@ -146,7 +169,7 @@ export function inferMimeType(name: string, isFolder: boolean): string {
 }
 
 export function isTextEditable(entry: FileEntry): boolean {
-  const textExts = new Set(['txt', 'md', 'json', 'csv', 'xml', 'log', 'kt', 'kts', 'ts', 'tsx', 'html', 'css', 'nomedia', 'env']);
+  const textExts = new Set(['txt', 'md', 'json', 'csv', 'xml', 'log', 'kt', 'kts', 'ts', 'tsx', 'js', 'jsx', 'py', 'java', 'yaml', 'yml', 'sh', 'html', 'css', 'nomedia', 'env']);
   return textExts.has(entry.extension) || entry.mimeType.startsWith('text/');
 }
 
