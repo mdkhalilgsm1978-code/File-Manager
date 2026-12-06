@@ -542,7 +542,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               App Updates
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Installed version: v{CURRENT_VERSION}
+              Installed version: Version 1 (v{CURRENT_VERSION})
             </p>
           </div>
           <button
@@ -655,7 +655,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
         <div className="space-y-1">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Folio Files · Version {CURRENT_VERSION}
+            Folio Files · Version 1 (v{CURRENT_VERSION})
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Offline-first Material 3 file manager supporting smart categories, built-in media and document viewers, ZIP archive creation and extraction, APK manifest inspection, Storage Analyzer, Recycle Bin, and isolated PIN-protected Secure Folder.

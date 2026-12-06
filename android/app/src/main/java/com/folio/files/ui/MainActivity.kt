@@ -858,7 +858,7 @@ class MainActivity : FragmentActivity() {
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Installed: v${BuildConfig.VERSION_NAME}  •  Size: ${formatBytes(update.apkSizeBytes)}",
+                                    text = "Installed: Version 1 (v${BuildConfig.VERSION_NAME})  •  Size: ${formatBytes(update.apkSizeBytes)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

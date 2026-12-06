@@ -137,6 +137,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$RELEASE_TAG" release-apks/FolioFiles-release.apk \
-            --title "Folio Files $RELEASE_TAG" \
+            --title "Folio Files Version 1 ($RELEASE_TAG)" \
             --notes-file /tmp/release_notes.md \
             || gh release upload "$RELEASE_TAG" release-apks/FolioFiles-release.apk --clobber

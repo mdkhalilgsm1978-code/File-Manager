@@ -1146,7 +1146,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         updatePreferences { it.copy(lastNotifiedReleaseTag = release.tagName) }
                     }
                 } else if (!silent) {
-                    showMessage("You're on the latest version (v${BuildConfig.VERSION_NAME}).")
+                    showMessage("You're on the latest version (Version 1 · v${BuildConfig.VERSION_NAME}).")
                 }
             }.onFailure { err ->
                 if (!silent) {

@@ -233,7 +233,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Folio Files · v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Folio Files · Version 1 (v${BuildConfig.VERSION_NAME})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
                                 "Source: ${prefs.githubRepo}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -347,7 +347,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
             icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-            title = { Text("Folio Files · v${BuildConfig.VERSION_NAME}") },
+            title = { Text("Folio Files · Version 1 (v${BuildConfig.VERSION_NAME})") },
             text = {
                 Text(
                     "Fast, offline-first file manager built with Kotlin & Jetpack Compose. Includes smart category indexing, source shortcuts, tags, cloud document import, ZIP & APK tools, Storage Analyzer, Recycle Bin, and Secure Folder.",

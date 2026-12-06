@@ -1191,6 +1191,7 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TextViewerDialog(
     item: DeviceFileItem,
@@ -1209,7 +1210,6 @@ private fun TextViewerDialog(
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
             topBar = {
-                @OptIn(ExperimentalMaterial3Api::class)
                 TopAppBar(
                     title = { Text(item.name, maxLines = 1) },
                     navigationIcon = {
@@ -1255,6 +1255,7 @@ private fun TextViewerDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ZipViewerDialog(
     item: DeviceFileItem,
@@ -1313,7 +1314,6 @@ private fun ZipViewerDialog(
     ) {
         Scaffold(
             topBar = {
-                @OptIn(ExperimentalMaterial3Api::class)
                 TopAppBar(
                     title = {
                         Column {
