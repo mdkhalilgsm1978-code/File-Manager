@@ -1,19 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Cloud,
+  ExternalLink,
   Fingerprint,
   FolderOpen,
   Heart,
   Lock,
   PieChart,
+  Plus,
   RotateCcw,
   Shield,
   Sparkles,
   Trash2,
   Unlock,
+  Upload,
 } from 'lucide-react';
 import {
   AppSettings,
+  CloudAccount,
   FileEntry,
   StorageBreakdown,
   ToolScreen,
@@ -40,20 +45,49 @@ interface ToolsViewProps {
   onNavigateScreen: (screen: ToolScreen) => void;
   breakdown: StorageBreakdown | null;
   favorites: FileEntry[];
+  cloudAccounts: CloudAccount[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onAddCloudAccount: (acct: Omit<CloudAccount, 'id' | 'connectedAt'>) => Promise<void>;
+  onRemoveCloudAccount: (id: string) => Promise<void>;
+  onImportCloudFiles: (files: FileList) => void;
   onOpenFile: (entry: FileEntry) => void;
   onRefreshAll: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
+
+const CLOUD_PRESETS = [
+  {
+    id: 'Google Drive',
+    title: 'Google Drive',
+    desc: 'Open Google Drive portal or import cloud documents',
+    url: 'https://drive.google.com',
+  },
+  {
+    id: 'OneDrive',
+    title: 'Microsoft OneDrive',
+    desc: 'Access personal vault, documents & photos',
+    url: 'https://onedrive.live.com',
+  },
+  {
+    id: 'Dropbox',
+    title: 'Dropbox',
+    desc: 'Sync & access shared folders and workspaces',
+    url: 'https://www.dropbox.com',
+  },
+];
 
 export const ToolsView: React.FC<ToolsViewProps> = ({
   screen,
   onNavigateScreen,
   breakdown,
   favorites,
+  cloudAccounts,
   settings,
   onUpdateSettings,
+  onAddCloudAccount,
+  onRemoveCloudAccount,
+  onImportCloudFiles,
   onOpenFile,
   onRefreshAll,
   onNotify,
@@ -65,6 +99,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [cleaningCache, setCleaningCache] = useState(false);
+
+  // Cloud connect modal state
+  const [showCloudModal, setShowCloudModal] = useState(false);
+  const [cloudProvider, setCloudProvider] = useState('WebDAV / Custom');
+  const [cloudDisplayName, setCloudDisplayName] = useState('');
+  const [cloudAccountLabel, setCloudAccountLabel] = useState('');
+  const [cloudEndpointUrl, setCloudEndpointUrl] = useState('https://');
+  const cloudFileInputRef = React.useRef<HTMLInputElement>(null);
 
   // Local directory mount state
   const [mountedRoot, setMountedRoot] = useState<FileSystemDirectoryHandle | null>(null);
@@ -224,6 +266,227 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       </div>
     </div>
   );
+
+  if (screen === 'cloud') {
+    return (
+      <div className="space-y-5">
+        <input
+          ref={cloudFileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onImportCloudFiles(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
+        {renderSubheader(
+          'Cloud Drives',
+          'Import cloud files or link Google Drive, OneDrive, Dropbox & WebDAV'
+        )}
+
+        <div className="p-5 rounded-3xl bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/50 space-y-3">
+          <div className="flex items-center gap-2.5 text-blue-700 dark:text-blue-300">
+            <Cloud className="w-5 h-5" />
+            <h3 className="text-sm font-semibold">Import from Cloud or Device Picker</h3>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Pick documents, media, or archives synced via Google Drive, OneDrive, or Dropbox into Folio Files.
+          </p>
+          <button
+            onClick={() => cloudFileInputRef.current?.click()}
+            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2"
+          >
+            <Upload className="w-4 h-4" />
+            Browse File Picker
+          </button>
+        </div>
+
+        <section className="space-y-2">
+          <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
+            Cloud Providers
+          </h3>
+          <div className="rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228]">
+            {CLOUD_PRESETS.map((preset) => {
+              const linked = cloudAccounts.some((a) => a.provider === preset.id);
+              return (
+                <div
+                  key={preset.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                      <Cloud className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {preset.title}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {preset.desc}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={preset.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1C1C22] hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                    >
+                      <span>Open</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    {!linked && (
+                      <button
+                        onClick={() => {
+                          setCloudProvider(preset.id);
+                          setCloudDisplayName(preset.title);
+                          setCloudAccountLabel('');
+                          setCloudEndpointUrl(preset.url);
+                          setShowCloudModal(true);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+                      >
+                        Link
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Linked Cloud & WebDAV Accounts
+            </h3>
+            <button
+              onClick={() => {
+                setCloudProvider('WebDAV / Custom');
+                setCloudDisplayName('');
+                setCloudAccountLabel('');
+                setCloudEndpointUrl('https://');
+                setShowCloudModal(true);
+              }}
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 inline-flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Account
+            </button>
+          </div>
+
+          {cloudAccounts.length === 0 ? (
+            <div className="py-10 px-6 text-center rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228]">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No custom cloud links added yet. Link Google Drive, OneDrive, Dropbox, or WebDAV URLs.
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228]">
+              {cloudAccounts.map((acct) => (
+                <div key={acct.id} className="flex items-center justify-between gap-3 px-4 py-3.5">
+                  <a
+                    href={acct.endpointUrl || '#'}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-3 min-w-0 flex-1"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                      <Cloud className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {acct.displayName}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {acct.provider} · {acct.accountLabel}
+                      </p>
+                    </div>
+                  </a>
+                  <button
+                    onClick={() => onRemoveCloudAccount(acct.id)}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-500"
+                    aria-label={`Disconnect ${acct.displayName}`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {showCloudModal && (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setShowCloudModal(false)}
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!cloudDisplayName.trim()) return;
+                await onAddCloudAccount({
+                  provider: cloudProvider,
+                  displayName: cloudDisplayName.trim(),
+                  accountLabel: cloudAccountLabel.trim() || 'Primary',
+                  endpointUrl: cloudEndpointUrl.trim(),
+                });
+                setShowCloudModal(false);
+              }}
+              className="w-full max-w-sm p-5 rounded-3xl bg-white dark:bg-[#16161A] border border-slate-200 dark:border-[#26262E] space-y-3.5 shadow-2xl"
+            >
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Connect {cloudProvider}
+              </h3>
+              <input
+                type="text"
+                required
+                value={cloudDisplayName}
+                onChange={(e) => setCloudDisplayName(e.target.value)}
+                placeholder="Display Name (e.g. Work Drive)"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0D10] border border-slate-200 dark:border-[#26262E] text-sm"
+              />
+              <input
+                type="text"
+                value={cloudAccountLabel}
+                onChange={(e) => setCloudAccountLabel(e.target.value)}
+                placeholder="Account Email / Username"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0D10] border border-slate-200 dark:border-[#26262E] text-sm"
+              />
+              <input
+                type="url"
+                value={cloudEndpointUrl}
+                onChange={(e) => setCloudEndpointUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0D10] border border-slate-200 dark:border-[#26262E] text-sm"
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCloudModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                >
+                  Save Link
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (screen === 'analyzer') {
     return (
@@ -721,6 +984,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
   // Tools Hub
   const tools = [
+    {
+      id: 'cloud' as ToolScreen,
+      title: 'Cloud Drives',
+      desc: 'Import cloud files or link Google Drive, OneDrive, Dropbox & WebDAV',
+      metric: cloudAccounts.length > 0 ? `${cloudAccounts.length} linked` : 'Ready',
+      icon: <Cloud className="w-5 h-5" />,
+      tint: 'bg-sky-50 text-sky-600 dark:bg-sky-950/70 dark:text-sky-400',
+    },
     {
       id: 'analyzer' as ToolScreen,
       title: 'Storage Analyzer',

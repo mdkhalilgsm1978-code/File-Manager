@@ -44,7 +44,6 @@ import com.folio.files.data.repository.OperationProgress
 import com.folio.files.media.BackgroundAudioManager
 import com.folio.files.media.BackgroundPlaybackState
 import com.folio.files.security.BiometricVaultGate
-import com.folio.files.ui.components.FolioAppBarIcon
 import com.folio.files.ui.screens.*
 import com.folio.files.update.GitHubAppUpdater
 import com.folio.files.update.UpdateDownloadState
@@ -59,16 +58,16 @@ private val FolioLightColors = lightColorScheme(
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE2E8F0),
     onSecondaryContainer = Color(0xFF0F172A),
-    background = Color(0xFFF8FAFC),
+    background = Color(0xFFF6F7F9),
     onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFF8FAFC),
+    surface = Color(0xFFF6F7F9),
     onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFFEFF2F6),
     onSurfaceVariant = Color(0xFF64748B),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFF8FAFC),
-    surfaceContainerHigh = Color(0xFFF1F5F9),
+    surfaceContainer = Color(0xFFF6F7F9),
+    surfaceContainerHigh = Color(0xFFEDF1F5),
     outline = Color(0xFFCBD5E1),
     outlineVariant = Color(0xFFE2E8F0)
 )
@@ -78,25 +77,30 @@ private val FolioDarkColors = darkColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFF1E3A8A),
     onPrimaryContainer = Color(0xFFDBEAFE),
-    secondary = Color(0xFF94A3B8),
-    onSecondary = Color(0xFF0F172A),
+    secondary = Color(0xFF9CA3AF),
+    onSecondary = Color(0xFF09090B),
     secondaryContainer = Color(0xFF1E293B),
     onSecondaryContainer = Color(0xFFE2E8F0),
-    background = Color(0xFF0D1117),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF0D1117),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF161B22),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    surfaceContainerLowest = Color(0xFF161B22),
-    surfaceContainerLow = Color(0xFF161B22),
-    surfaceContainer = Color(0xFF161B22),
-    surfaceContainerHigh = Color(0xFF1E2530),
-    outline = Color(0xFF334155),
-    outlineVariant = Color(0xFF263041)
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF1C1C21),
+    onSurfaceVariant = Color(0xFF9CA3AF),
+    surfaceContainerLowest = Color(0xFF121214),
+    surfaceContainerLow = Color(0xFF16161A),
+    surfaceContainer = Color(0xFF121214),
+    surfaceContainerHigh = Color(0xFF1C1C22),
+    outline = Color(0xFF2E2E36),
+    outlineVariant = Color(0xFF222228)
 )
 
-private val BOTTOM_TABS = listOf(BottomNavTab.HOME, BottomNavTab.TOOLS, BottomNavTab.SETTINGS)
+private val BOTTOM_TABS = listOf(
+    BottomNavTab.HOME,
+    BottomNavTab.RECENTS,
+    BottomNavTab.TAGS,
+    BottomNavTab.TOOLS
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -140,6 +144,9 @@ class MainActivity : FragmentActivity() {
             val favorites by viewModel.favorites.collectAsState()
             val trash by viewModel.trashEntries.collectAsState()
             val secureItems by viewModel.secureEntries.collectAsState()
+            val tags by viewModel.tags.collectAsState()
+            val taggedFiles by viewModel.taggedFiles.collectAsState()
+            val cloudAccounts by viewModel.cloudAccounts.collectAsState()
             val bgPlayback by BackgroundAudioManager.state.collectAsState()
 
             val darkTheme = when (state.preferences.themeMode) {
@@ -177,6 +184,16 @@ class MainActivity : FragmentActivity() {
                 viewModel.refreshAll()
             }
 
+            val cloudDocPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                uri?.let { viewModel.importCloudDocument(it) }
+            }
+
+            val launchCloudPicker = {
+                cloudDocPickerLauncher.launch(arrayOf("*/*"))
+            }
+
             val requestPermissionsAction = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
@@ -194,6 +211,7 @@ class MainActivity : FragmentActivity() {
             }
 
             var pendingCopyOrMove by remember { mutableStateOf<Pair<Boolean, List<String>>?>(null) }
+            var topMenuExpanded by remember { mutableStateOf(false) }
             val snackbarHostState = remember { SnackbarHostState() }
 
             LaunchedEffect(state.snackbarMessage) {
@@ -203,16 +221,48 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            BackHandler(
-                enabled = state.activeTab == BottomNavTab.BROWSE ||
-                    (state.activeTab == BottomNavTab.TOOLS && state.toolScreen != ToolSubScreen.HUB)
-            ) {
-                if (state.activeTab == BottomNavTab.BROWSE) {
-                    if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
-                } else {
-                    viewModel.selectToolScreen(ToolSubScreen.HUB)
+            val canHandleBack = state.showSettings ||
+                state.activeTab == BottomNavTab.BROWSE ||
+                (state.activeTab == BottomNavTab.TAGS && state.selectedTag != null) ||
+                (state.activeTab == BottomNavTab.TOOLS && state.toolScreen != ToolSubScreen.HUB)
+
+            BackHandler(enabled = canHandleBack) {
+                when {
+                    state.showSettings -> viewModel.closeSettings()
+                    state.activeTab == BottomNavTab.BROWSE -> {
+                        if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                    }
+                    state.activeTab == BottomNavTab.TAGS && state.selectedTag != null -> {
+                        viewModel.selectTag(null)
+                    }
+                    state.activeTab == BottomNavTab.TOOLS && state.toolScreen != ToolSubScreen.HUB -> {
+                        viewModel.selectToolScreen(ToolSubScreen.HUB)
+                    }
                 }
             }
+
+            val headerTitle = when {
+                state.showSettings -> "Settings"
+                state.activeTab == BottomNavTab.HOME -> "Files"
+                state.activeTab == BottomNavTab.RECENTS -> "Recents"
+                state.activeTab == BottomNavTab.TAGS -> state.selectedTag?.name ?: "Tag"
+                state.activeTab == BottomNavTab.BROWSE -> {
+                    state.activeCategory?.let {
+                        it.name.lowercase().replaceFirstChar { c -> c.uppercase() }
+                    } ?: state.volumes.getOrNull(state.currentVolumeIndex)?.label ?: "Device storage"
+                }
+                state.activeTab == BottomNavTab.TOOLS -> when (state.toolScreen) {
+                    ToolSubScreen.HUB -> "Tools"
+                    ToolSubScreen.CLOUD -> "Cloud Drives"
+                    ToolSubScreen.ANALYZER -> "Storage Analyzer"
+                    ToolSubScreen.TRASH -> "Recently deleted"
+                    ToolSubScreen.SECURE -> "Secure Folder"
+                    ToolSubScreen.FAVORITES -> "Favorites"
+                }
+                else -> "Files"
+            }
+
+            val showBackButton = canHandleBack
 
             MaterialTheme(colorScheme = colorScheme) {
                 Scaffold(
@@ -220,177 +270,293 @@ class MainActivity : FragmentActivity() {
                     topBar = {
                         TopAppBar(
                             navigationIcon = {
-                                if (state.activeTab == BottomNavTab.BROWSE) {
+                                if (showBackButton) {
                                     IconButton(onClick = {
-                                        if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                                        when {
+                                            state.showSettings -> viewModel.closeSettings()
+                                            state.activeTab == BottomNavTab.BROWSE -> {
+                                                if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                                            }
+                                            state.activeTab == BottomNavTab.TAGS && state.selectedTag != null -> {
+                                                viewModel.selectTag(null)
+                                            }
+                                            state.activeTab == BottomNavTab.TOOLS && state.toolScreen != ToolSubScreen.HUB -> {
+                                                viewModel.selectToolScreen(ToolSubScreen.HUB)
+                                            }
+                                        }
                                     }) {
                                         Icon(Icons.Outlined.ArrowBack, contentDescription = "Back")
                                     }
                                 }
                             },
                             title = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    FolioAppBarIcon(size = 28.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        "Folio Files",
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                Text(
+                                    text = headerTitle,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            actions = {
+                                if (!state.showSettings) {
+                                    IconButton(onClick = viewModel::openSettings) {
+                                        Icon(
+                                            Icons.Outlined.Settings,
+                                            contentDescription = "Settings"
+                                        )
+                                    }
+                                    Box {
+                                        IconButton(onClick = { topMenuExpanded = true }) {
+                                            Icon(
+                                                Icons.Outlined.MoreVert,
+                                                contentDescription = "More options"
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = topMenuExpanded,
+                                            onDismissRequest = { topMenuExpanded = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Device storage") },
+                                                leadingIcon = { Icon(Icons.Outlined.Smartphone, contentDescription = null) },
+                                                onClick = {
+                                                    topMenuExpanded = false
+                                                    viewModel.selectVolume(0)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Cloud Drive Picker") },
+                                                leadingIcon = { Icon(Icons.Outlined.CloudQueue, contentDescription = null) },
+                                                onClick = {
+                                                    topMenuExpanded = false
+                                                    launchCloudPicker()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (state.preferences.showHidden) "Hide hidden files" else "Display hidden files"
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (state.preferences.showHidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    topMenuExpanded = false
+                                                    viewModel.updatePreferences { it.copy(showHidden = !it.showHidden) }
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Settings") },
+                                                leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                                                onClick = {
+                                                    topMenuExpanded = false
+                                                    viewModel.openSettings()
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                titleContentColor = MaterialTheme.colorScheme.onSurface
+                                containerColor = MaterialTheme.colorScheme.background,
+                                titleContentColor = MaterialTheme.colorScheme.onBackground
                             )
                         )
                     },
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        Column {
-                            if (bgPlayback.active && bgPlayback.currentItem != null && state.activeViewer !is ActiveViewer.MediaPlayback) {
-                                MiniMediaPlayerBar(
-                                    state = bgPlayback,
-                                    onOpen = { viewModel.openBackgroundPlayer(asVideo = false) },
-                                    onTogglePlayPause = { BackgroundAudioManager.togglePlayPause(this@MainActivity) },
-                                    onNext = { BackgroundAudioManager.skipNext(this@MainActivity) },
-                                    onClose = { BackgroundAudioManager.stop(this@MainActivity) }
-                                )
-                            }
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                tonalElevation = 0.dp
-                            ) {
-                                BOTTOM_TABS.forEach { tab ->
-                                    val icon = when (tab) {
-                                        BottomNavTab.HOME -> Icons.Outlined.Home
-                                        BottomNavTab.TOOLS -> Icons.Outlined.Build
-                                        BottomNavTab.SETTINGS -> Icons.Outlined.Settings
-                                        BottomNavTab.BROWSE -> Icons.Outlined.Home
-                                    }
-                                    val selected = state.activeTab == tab ||
-                                        (tab == BottomNavTab.HOME && state.activeTab == BottomNavTab.BROWSE)
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { viewModel.selectTab(tab) },
-                                        icon = { Icon(icon, contentDescription = tab.label) },
-                                        label = { Text(tab.label) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                        )
+                        if (!state.showSettings) {
+                            Column {
+                                if (bgPlayback.active && bgPlayback.currentItem != null && state.activeViewer !is ActiveViewer.MediaPlayback) {
+                                    MiniMediaPlayerBar(
+                                        state = bgPlayback,
+                                        onOpen = { viewModel.openBackgroundPlayer(asVideo = false) },
+                                        onTogglePlayPause = { BackgroundAudioManager.togglePlayPause(this@MainActivity) },
+                                        onNext = { BackgroundAudioManager.skipNext(this@MainActivity) },
+                                        onClose = { BackgroundAudioManager.stop(this@MainActivity) }
                                     )
+                                }
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    BOTTOM_TABS.forEach { tab ->
+                                        val icon = when (tab) {
+                                            BottomNavTab.HOME -> Icons.Outlined.Folder
+                                            BottomNavTab.RECENTS -> Icons.Outlined.Schedule
+                                            BottomNavTab.TAGS -> Icons.Outlined.BookmarkBorder
+                                            BottomNavTab.TOOLS -> Icons.Outlined.Tune
+                                            BottomNavTab.BROWSE -> Icons.Outlined.Folder
+                                        }
+                                        val selected = state.activeTab == tab ||
+                                            (tab == BottomNavTab.HOME && state.activeTab == BottomNavTab.BROWSE)
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { viewModel.selectTab(tab) },
+                                            icon = { Icon(icon, contentDescription = tab.label) },
+                                            label = { Text(tab.label, maxLines = 1) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                                selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                indicatorColor = MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 ) { padding ->
                     Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                        when (state.activeTab) {
-                            BottomNavTab.HOME -> HomeScreen(
-                                volumes = state.volumes,
-                                breakdown = state.breakdown,
-                                favorites = favorites,
-                                hasStoragePermission = hasPermissionState,
-                                onRequestPermission = requestPermissionsAction,
-                                onOpenVolume = viewModel::selectVolume,
-                                onOpenCategory = viewModel::openSmartCategory,
-                                onOpenAnalyzer = {
-                                    viewModel.selectTab(BottomNavTab.TOOLS)
-                                    viewModel.selectToolScreen(ToolSubScreen.ANALYZER)
-                                },
-                                onOpenSearch = { viewModel.selectVolume(0) }
-                            )
-
-                            BottomNavTab.BROWSE -> BrowseScreen(
-                                state = state,
-                                onSearchChange = viewModel::onSearchQueryChange,
-                                onSelectVolume = viewModel::selectVolume,
-                                onSelectCategoryFolder = viewModel::openCategoryFolder,
-                                onNavigateUp = {
-                                    if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
-                                },
-                                onRefresh = viewModel::refreshAll,
-                                onToggleViewMode = {
-                                    viewModel.updatePreferences { prefs ->
-                                        prefs.copy(viewMode = if (prefs.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST)
-                                    }
-                                },
-                                onToggleHidden = {
-                                    viewModel.updatePreferences { prefs -> prefs.copy(showHidden = !prefs.showHidden) }
-                                },
-                                onSortChange = { field ->
-                                    viewModel.updatePreferences { prefs ->
-                                        val asc = if (prefs.sortField == field) !prefs.sortAscending else true
-                                        prefs.copy(sortField = field, sortAscending = asc)
-                                    }
-                                },
-                                onCreateFolder = viewModel::createFolder,
-                                onCreateNote = viewModel::createTextFile,
-                                onOpenItem = viewModel::openItem,
-                                onToggleSelect = viewModel::toggleSelection,
-                                onSetSelectedPaths = viewModel::setSelectedPaths,
-                                onSelectAllOrClear = viewModel::selectAllOrClear,
-                                onRenameItem = viewModel::renameItem,
-                                onCopyPaths = { paths -> pendingCopyOrMove = false to paths },
-                                onMovePaths = { paths -> pendingCopyOrMove = true to paths },
-                                onCompressPaths = viewModel::compressToZip,
-                                onFavoriteItem = viewModel::toggleFavorite,
-                                onSecurePaths = viewModel::moveToSecureVault,
-                                onDeletePaths = viewModel::deleteToTrash,
-                                onShareItem = { viewModel.repo.shareFile(File(it.path), it.mimeType) },
-                                onPropertiesItem = viewModel::showProperties
-                            )
-
-                            BottomNavTab.TOOLS -> ToolsScreen(
-                                state = state,
-                                favorites = favorites,
-                                trash = trash,
-                                secureItems = secureItems,
-                                onNavigateSubScreen = viewModel::selectToolScreen,
-                                onClearCache = viewModel::clearCache,
-                                onRestoreTrash = viewModel::restoreTrash,
-                                onDeleteTrash = viewModel::deleteTrashPermanently,
-                                onEmptyTrash = viewModel::emptyTrashAll,
-                                onSetupPin = viewModel::setupSecurePin,
-                                onVerifyPin = viewModel::verifySecurePin,
-                                onBiometricUnlock = {
-                                    BiometricVaultGate.authenticate(
-                                        activity = this@MainActivity,
-                                        onSuccess = { viewModel.unlockVaultViaBiometric() },
-                                        onError = { msg -> viewModel.showMessage(msg) }
-                                    )
-                                },
-                                onLockVault = viewModel::lockVault,
-                                onOpenSecureItem = { vaultEntry ->
-                                    val vf = viewModel.repo.getVaultFile(vaultEntry.vaultFileName)
-                                    if (vaultEntry.mimeType == "inode/directory") {
-                                        viewModel.showMessage("Move \"${vaultEntry.originalName}\" out of Secure Folder to browse its files.")
-                                    } else {
-                                        viewModel.openItem(
-                                            DeviceFileItem(
-                                                path = vf.absolutePath,
-                                                name = vaultEntry.originalName,
-                                                isDirectory = false,
-                                                sizeBytes = vaultEntry.sizeBytes,
-                                                modifiedAt = vaultEntry.encryptedAt,
-                                                mimeType = vaultEntry.mimeType,
-                                                isHidden = false
-                                            )
-                                        )
-                                    }
-                                },
-                                onRestoreVaultItem = viewModel::restoreFromVault,
-                                onDeleteVaultItem = viewModel::deleteFromVault,
-                                onOpenFile = viewModel::openItem
-                            )
-
-                            BottomNavTab.SETTINGS -> SettingsScreen(
+                        if (state.showSettings) {
+                            SettingsScreen(
                                 state = state,
                                 onUpdatePreferences = viewModel::updatePreferences,
                                 onClearCache = viewModel::clearCache,
                                 onCheckUpdates = { viewModel.checkForAppUpdates(silent = false) }
                             )
+                        } else {
+                            when (state.activeTab) {
+                                BottomNavTab.HOME -> HomeScreen(
+                                    volumes = state.volumes,
+                                    breakdown = state.breakdown,
+                                    sources = state.sources,
+                                    cloudAccounts = cloudAccounts,
+                                    favorites = favorites,
+                                    trashCount = trash.size,
+                                    vaultCount = secureItems.size,
+                                    hasStoragePermission = hasPermissionState,
+                                    onRequestPermission = requestPermissionsAction,
+                                    onOpenVolume = viewModel::selectVolume,
+                                    onOpenCategory = viewModel::openSmartCategory,
+                                    onOpenSource = viewModel::openSourceShortcut,
+                                    onOpenCloudHub = { viewModel.selectToolScreen(ToolSubScreen.CLOUD) },
+                                    onOpenCloudPicker = launchCloudPicker,
+                                    onOpenSecureVault = { viewModel.selectToolScreen(ToolSubScreen.SECURE) },
+                                    onOpenRecycleBin = { viewModel.selectToolScreen(ToolSubScreen.TRASH) },
+                                    onOpenAnalyzer = { viewModel.selectToolScreen(ToolSubScreen.ANALYZER) },
+                                    onOpenSearch = { viewModel.selectVolume(0) }
+                                )
+
+                                BottomNavTab.RECENTS -> RecentsScreen(
+                                    batches = state.recentBatches,
+                                    loading = state.loadingRecents,
+                                    searchQuery = state.recentsSearchQuery,
+                                    onSearchChange = viewModel::onRecentsSearchChange,
+                                    onOpenFile = { item, list -> viewModel.openItem(item, list) },
+                                    onOpenFolder = viewModel::openDirectory,
+                                    onRefresh = viewModel::refreshRecents
+                                )
+
+                                BottomNavTab.TAGS -> TagsScreen(
+                                    tags = tags,
+                                    taggedFiles = taggedFiles,
+                                    selectedTag = state.selectedTag,
+                                    searchQuery = state.tagsSearchQuery,
+                                    onSearchChange = viewModel::onTagsSearchChange,
+                                    onSelectTag = viewModel::selectTag,
+                                    onCreateTag = viewModel::createTag,
+                                    onDeleteTag = viewModel::deleteTag,
+                                    onUntagFile = viewModel::untagPath,
+                                    onOpenFile = { item, list -> viewModel.openItem(item, list) }
+                                )
+
+                                BottomNavTab.BROWSE -> BrowseScreen(
+                                    state = state,
+                                    tags = tags,
+                                    onSearchChange = viewModel::onSearchQueryChange,
+                                    onSelectVolume = viewModel::selectVolume,
+                                    onSelectCategoryFolder = viewModel::openCategoryFolder,
+                                    onNavigateUp = {
+                                        if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
+                                    },
+                                    onRefresh = viewModel::refreshAll,
+                                    onToggleViewMode = {
+                                        viewModel.updatePreferences { prefs ->
+                                            prefs.copy(viewMode = if (prefs.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST)
+                                        }
+                                    },
+                                    onToggleHidden = {
+                                        viewModel.updatePreferences { prefs -> prefs.copy(showHidden = !prefs.showHidden) }
+                                    },
+                                    onSortChange = { field ->
+                                        viewModel.updatePreferences { prefs ->
+                                            val asc = if (prefs.sortField == field) !prefs.sortAscending else true
+                                            prefs.copy(sortField = field, sortAscending = asc)
+                                        }
+                                    },
+                                    onCreateFolder = viewModel::createFolder,
+                                    onCreateNote = viewModel::createTextFile,
+                                    onOpenItem = { item -> viewModel.openItem(item) },
+                                    onToggleSelect = viewModel::toggleSelection,
+                                    onSetSelectedPaths = viewModel::setSelectedPaths,
+                                    onSelectAllOrClear = viewModel::selectAllOrClear,
+                                    onRenameItem = viewModel::renameItem,
+                                    onCopyPaths = { paths -> pendingCopyOrMove = false to paths },
+                                    onMovePaths = { paths -> pendingCopyOrMove = true to paths },
+                                    onCompressPaths = viewModel::compressToZip,
+                                    onFavoriteItem = viewModel::toggleFavorite,
+                                    onTagPaths = viewModel::tagPaths,
+                                    onSecurePaths = viewModel::moveToSecureVault,
+                                    onDeletePaths = viewModel::deleteToTrash,
+                                    onShareItem = { viewModel.repo.shareFile(File(it.path), it.mimeType) },
+                                    onPropertiesItem = viewModel::showProperties
+                                )
+
+                                BottomNavTab.TOOLS -> ToolsScreen(
+                                    state = state,
+                                    favorites = favorites,
+                                    trash = trash,
+                                    secureItems = secureItems,
+                                    cloudAccounts = cloudAccounts,
+                                    onNavigateSubScreen = viewModel::selectToolScreen,
+                                    onOpenCloudPicker = launchCloudPicker,
+                                    onConnectCloudAccount = viewModel::connectCloudAccount,
+                                    onRemoveCloudAccount = viewModel::removeCloudAccount,
+                                    onClearCache = viewModel::clearCache,
+                                    onRestoreTrash = viewModel::restoreTrash,
+                                    onDeleteTrash = viewModel::deleteTrashPermanently,
+                                    onEmptyTrash = viewModel::emptyTrashAll,
+                                    onSetupPin = viewModel::setupSecurePin,
+                                    onVerifyPin = viewModel::verifySecurePin,
+                                    onBiometricUnlock = {
+                                        BiometricVaultGate.authenticate(
+                                            activity = this@MainActivity,
+                                            onSuccess = { viewModel.unlockVaultViaBiometric() },
+                                            onError = { msg -> viewModel.showMessage(msg) }
+                                        )
+                                    },
+                                    onLockVault = viewModel::lockVault,
+                                    onOpenSecureItem = { vaultEntry ->
+                                        val vf = viewModel.repo.getVaultFile(vaultEntry.vaultFileName)
+                                        if (vaultEntry.mimeType == "inode/directory") {
+                                            viewModel.showMessage("Move \"${vaultEntry.originalName}\" out of Secure Folder to browse its files.")
+                                        } else {
+                                            viewModel.openItem(
+                                                DeviceFileItem(
+                                                    path = vf.absolutePath,
+                                                    name = vaultEntry.originalName,
+                                                    isDirectory = false,
+                                                    sizeBytes = vaultEntry.sizeBytes,
+                                                    modifiedAt = vaultEntry.encryptedAt,
+                                                    mimeType = vaultEntry.mimeType,
+                                                    isHidden = false
+                                                )
+                                            )
+                                        }
+                                    },
+                                    onRestoreVaultItem = viewModel::restoreFromVault,
+                                    onDeleteVaultItem = viewModel::deleteFromVault,
+                                    onOpenFile = { item -> viewModel.openItem(item) }
+                                )
+                            }
                         }
                     }
                 }

@@ -2,6 +2,7 @@ package com.folio.files.ui
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,14 +29,15 @@ import java.util.Date
 import java.util.Locale
 
 enum class BottomNavTab(val label: String) {
-    HOME("Home"),
-    BROWSE("Browse"),
+    HOME("Files"),
+    RECENTS("Recents"),
+    TAGS("Tags"),
     TOOLS("Tools"),
-    SETTINGS("Settings")
+    BROWSE("Device storage")
 }
 
 enum class ToolSubScreen {
-    HUB, ANALYZER, TRASH, SECURE, FAVORITES
+    HUB, ANALYZER, TRASH, SECURE, FAVORITES, CLOUD
 }
 
 sealed interface ActiveViewer {
@@ -55,6 +57,7 @@ sealed interface ActiveViewer {
 
 data class FileManagerUiState(
     val activeTab: BottomNavTab = BottomNavTab.HOME,
+    val showSettings: Boolean = false,
     val toolScreen: ToolSubScreen = ToolSubScreen.HUB,
     val preferences: AppPreferencesState = AppPreferencesState(),
     val volumes: List<StorageVolumeInfo> = emptyList(),
@@ -67,6 +70,12 @@ data class FileManagerUiState(
     val isLoading: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val breakdown: StorageBreakdownSummary? = null,
+    val sources: List<SourceShortcut> = emptyList(),
+    val recentBatches: List<RecentBatch> = emptyList(),
+    val loadingRecents: Boolean = false,
+    val recentsSearchQuery: String = "",
+    val tagsSearchQuery: String = "",
+    val selectedTag: TagEntity? = null,
     val progress: OperationProgress? = null,
     val vaultUnlocked: Boolean = false,
     val activeViewer: ActiveViewer? = null,
@@ -101,10 +110,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val secureEntries: StateFlow<List<SecureVaultEntity>> = dao.observeSecureVault()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    val tags: StateFlow<List<TagEntity>> = dao.observeTags()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val taggedFiles: StateFlow<List<TaggedFileEntity>> = dao.observeTaggedFiles()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val cloudAccounts: StateFlow<List<CloudAccountEntity>> = dao.observeCloudAccounts()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
     private var browseJob: Job? = null
     private var updateDownloadJob: Job? = null
 
     init {
+        ensureDefaultTagsSeeded()
         refreshAll()
         checkForAppUpdates(silent = true)
         viewModelScope.launch {
@@ -132,6 +151,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun ensureDefaultTagsSeeded() {
+        viewModelScope.launch {
+            if (dao.getTagCount() == 0) {
+                dao.insertTag(TagEntity(name = "Important", colorHex = 0xFF3B82F6, isPinned = true, createdAt = 1L))
+                dao.insertTag(TagEntity(name = "Work", colorHex = 0xFF10B981, isPinned = false, createdAt = 2L))
+                dao.insertTag(TagEntity(name = "Study", colorHex = 0xFF8B5CF6, isPinned = false, createdAt = 3L))
+                dao.insertTag(TagEntity(name = "Life", colorHex = 0xFFF59E0B, isPinned = false, createdAt = 4L))
+            }
+        }
+    }
+
     fun clearMessage() {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
@@ -140,19 +170,32 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(snackbarMessage = msg) }
     }
 
+    fun openSettings() {
+        _uiState.update { it.copy(showSettings = true) }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettings = false) }
+    }
+
     fun selectTab(tab: BottomNavTab) {
         _uiState.update {
             it.copy(
                 activeTab = tab,
+                showSettings = false,
                 toolScreen = if (tab == BottomNavTab.TOOLS) ToolSubScreen.HUB else it.toolScreen,
+                selectedTag = if (tab != BottomNavTab.TAGS) null else it.selectedTag,
                 vaultUnlocked = false
             )
         }
+        if (tab == BottomNavTab.RECENTS) refreshRecents()
     }
 
     fun selectToolScreen(screen: ToolSubScreen) {
         _uiState.update {
             it.copy(
+                activeTab = BottomNavTab.TOOLS,
+                showSettings = false,
                 toolScreen = screen,
                 vaultUnlocked = if (screen != ToolSubScreen.SECURE) false else it.vaultUnlocked
             )
@@ -165,18 +208,147 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         prefsStore.save(updated)
         _uiState.update { it.copy(preferences = updated) }
         loadBrowseItems()
+        refreshRecents()
     }
 
     fun refreshAll() {
         _uiState.update { it.copy(volumes = repo.getAvailableVolumes()) }
         loadBrowseItems()
         refreshBreakdown()
+        refreshSources()
+        refreshRecents()
     }
 
     private fun refreshBreakdown() {
         viewModelScope.launch {
             val summary = repo.computeStorageBreakdown()
             _uiState.update { it.copy(breakdown = summary) }
+        }
+    }
+
+    private fun refreshSources() {
+        viewModelScope.launch {
+            val list = repo.querySourcesSummary()
+            _uiState.update { it.copy(sources = list) }
+        }
+    }
+
+    fun refreshRecents() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingRecents = true) }
+            val batches = repo.queryRecentTimeline(_uiState.value.preferences.showHidden)
+            _uiState.update { it.copy(recentBatches = batches, loadingRecents = false) }
+        }
+    }
+
+    fun onRecentsSearchChange(q: String) {
+        _uiState.update { it.copy(recentsSearchQuery = q) }
+    }
+
+    fun onTagsSearchChange(q: String) {
+        _uiState.update { it.copy(tagsSearchQuery = q) }
+    }
+
+    fun selectTag(tag: TagEntity?) {
+        _uiState.update { it.copy(selectedTag = tag) }
+    }
+
+    fun createTag(name: String, colorHex: Long = 0xFF3B82F6) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            if (tags.value.any { it.name.equals(trimmed, ignoreCase = true) }) {
+                showMessage("Tag \"$trimmed\" already exists.")
+                return@launch
+            }
+            dao.insertTag(TagEntity(name = trimmed, colorHex = colorHex))
+            showMessage("Created tag \"$trimmed\".")
+        }
+    }
+
+    fun deleteTag(tag: TagEntity) {
+        viewModelScope.launch {
+            dao.deleteAllFilesForTag(tag.id)
+            dao.deleteTagById(tag.id)
+            if (_uiState.value.selectedTag?.id == tag.id) {
+                _uiState.update { it.copy(selectedTag = null) }
+            }
+            showMessage("Removed tag \"${tag.name}\".")
+        }
+    }
+
+    fun tagPaths(paths: List<String>, tag: TagEntity) {
+        viewModelScope.launch {
+            var added = 0
+            for (p in paths) {
+                val f = File(p)
+                if (f.exists()) {
+                    dao.addTaggedFile(
+                        TaggedFileEntity(
+                            tagId = tag.id,
+                            filePath = f.absolutePath,
+                            fileName = f.name,
+                            isDirectory = f.isDirectory
+                        )
+                    )
+                    added++
+                }
+            }
+            clearSelection()
+            showMessage("Tagged $added item(s) as \"${tag.name}\".")
+        }
+    }
+
+    fun untagPath(tagId: Long, path: String) {
+        viewModelScope.launch {
+            dao.removeTaggedFile(tagId, path)
+            showMessage("Removed tag.")
+        }
+    }
+
+    fun openSourceShortcut(shortcut: SourceShortcut) {
+        val dir = File(shortcut.folderPath)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        openDirectory(dir.absolutePath)
+    }
+
+    fun connectCloudAccount(provider: String, displayName: String, accountLabel: String, endpointUrl: String) {
+        viewModelScope.launch {
+            val id = "${provider.lowercase()}_${accountLabel.lowercase().replace(Regex("[^a-z0-9]"), "_")}"
+            dao.upsertCloudAccount(
+                CloudAccountEntity(
+                    id = id,
+                    provider = provider,
+                    displayName = displayName.ifBlank { provider },
+                    accountLabel = accountLabel.ifBlank { "Connected Account" },
+                    endpointUrl = endpointUrl.trim(),
+                    connected = true
+                )
+            )
+            showMessage("Connected $displayName.")
+        }
+    }
+
+    fun removeCloudAccount(id: String) {
+        viewModelScope.launch {
+            dao.deleteCloudAccount(id)
+            showMessage("Disconnected cloud account.")
+        }
+    }
+
+    fun importCloudDocument(uri: Uri) {
+        viewModelScope.launch {
+            repo.importDocumentUri(uri)
+                .onSuccess { imported ->
+                    refreshAll()
+                    showMessage("Imported \"${imported.name}\" from Cloud into Downloads/Cloud Imports.")
+                    openItem(imported)
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Unable to import selected cloud file.")
+                }
         }
     }
 
@@ -195,6 +367,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 entries = emptyList(),
                 isLoading = true,
                 activeTab = BottomNavTab.BROWSE,
+                showSettings = false,
                 vaultUnlocked = false
             )
         }
@@ -213,6 +386,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 entries = emptyList(),
                 isLoading = true,
                 activeTab = BottomNavTab.BROWSE,
+                showSettings = false,
                 vaultUnlocked = false
             )
         }
@@ -235,6 +409,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun navigateUp(): Boolean {
         val state = _uiState.value
+        if (state.showSettings) {
+            closeSettings()
+            return true
+        }
+        if (state.activeTab == BottomNavTab.TAGS && state.selectedTag != null) {
+            selectTag(null)
+            return true
+        }
         if (state.searchQuery.isNotBlank()) {
             browseJob?.cancel()
             _uiState.update {
@@ -279,6 +461,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 entries = emptyList(),
                 isLoading = true,
                 activeTab = BottomNavTab.BROWSE,
+                showSettings = false,
                 vaultUnlocked = false
             )
         }
@@ -418,7 +601,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         showMessage("Playing video audio in background.")
     }
 
-    fun openItem(item: DeviceFileItem) {
+    fun openItem(item: DeviceFileItem, contextList: List<DeviceFileItem>? = null) {
         if (item.isDirectory) {
             val activeCat = _uiState.value.activeCategory
             if (activeCat != null && activeCat != SmartCategory.FAVORITES) {
@@ -430,7 +613,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val ext = File(item.path).extension.lowercase()
-        val list = _uiState.value.entries
+        val list = contextList ?: _uiState.value.entries
         val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
         val videoExts = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
         val audioExts = setOf("mp3", "wav", "ogg", "flac", "m4a", "aac", "opus")

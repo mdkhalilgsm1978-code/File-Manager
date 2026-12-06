@@ -20,14 +20,16 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
+        manifestPlaceholders["appLabel"] = "Folio Files"
+        setProperty("archivesBaseName", "FolioFiles-v$appVersionName")
     }
 
     signingConfigs {
-        create("sharedDebug") {
+        create("folioSigning") {
             storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            storePassword = "foliofiles"
+            keyAlias = "foliofiles"
+            keyPassword = "foliofiles"
             storeType = "PKCS12"
         }
         create("ciRelease") {
@@ -42,14 +44,21 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("folioSigning")
+            manifestPlaceholders["appLabel"] = "Folio Files Debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            manifestPlaceholders["appLabel"] = "Folio Files"
             val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
             signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
                 signingConfigs.getByName("ciRelease")
             } else {
-                signingConfigs.getByName("sharedDebug")
+                signingConfigs.getByName("folioSigning")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

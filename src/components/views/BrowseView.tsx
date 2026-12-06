@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowDownUp,
+  Bookmark,
   ChevronRight,
   Copy,
   Eye,
@@ -65,6 +66,7 @@ interface BrowseViewProps {
       | 'move'
       | 'delete'
       | 'favorite'
+      | 'tag'
       | 'share'
       | 'properties'
       | 'compress'
@@ -72,7 +74,7 @@ interface BrowseViewProps {
     entry: FileEntry
   ) => void;
   onBulkAction: (
-    action: 'copy' | 'move' | 'delete' | 'compress' | 'favorite' | 'secure'
+    action: 'copy' | 'move' | 'delete' | 'compress' | 'favorite' | 'tag' | 'secure'
   ) => void;
 }
 
@@ -141,19 +143,19 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
 
       {/* Search Bar */}
       <div className="relative">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="search"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search files by name or extension (e.g. pdf, apk, jpg)..."
-          className="w-full pl-10 pr-10 py-3 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+          placeholder="Search files by name or extension..."
+          className="w-full pl-11 pr-10 py-3 rounded-full bg-white dark:bg-[#16161A] border border-slate-200 dark:border-[#222228] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
         />
         {searchQuery && (
           <button
             onClick={() => onSearchChange('')}
             aria-label="Clear search"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
           >
             <X className="w-4 h-4" />
           </button>
@@ -267,7 +269,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
           </nav>
         ) : (
           <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {entries.length} {entries.length === 1 ? 'item' : 'items'}
+            {entries.length} {entries.length === 1 ? 'item' : 'items'} in total
           </div>
         )}
 
@@ -399,6 +401,13 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
             >
               <FileArchive className="w-3.5 h-3.5" />
               ZIP
+            </button>
+            <button
+              onClick={() => onBulkAction('tag')}
+              className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium flex items-center gap-1"
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+              Tag
             </button>
             <button
               onClick={() => onBulkAction('favorite')}

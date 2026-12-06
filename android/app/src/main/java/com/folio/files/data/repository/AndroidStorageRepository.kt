@@ -10,6 +10,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.folio.files.data.db.FileMetadataDao
@@ -23,6 +24,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 
@@ -79,6 +84,24 @@ sealed interface OperationProgress {
 enum class SmartCategory {
     IMAGES, VIDEOS, AUDIO, DOCUMENTS, DOWNLOADS, APK, ARCHIVES, RECENT, LARGE, FAVORITES
 }
+
+data class SourceShortcut(
+    val id: String,
+    val label: String,
+    val folderPath: String,
+    val itemCount: Int,
+    val exists: Boolean
+)
+
+data class RecentBatch(
+    val id: String,
+    val dateBucket: String,
+    val folderName: String,
+    val folderPath: String,
+    val timeLabel: String,
+    val latestTimestamp: Long,
+    val items: List<DeviceFileItem>
+)
 
 class AndroidStorageRepository(
     private val context: Context,
@@ -742,5 +765,183 @@ class AndroidStorageRepository(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    suspend fun querySourcesSummary(): List<SourceShortcut> = withContext(Dispatchers.IO) {
+        val root = Environment.getExternalStorageDirectory()
+        val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+
+        fun resolveFirstExisting(candidates: List<File>, fallback: File): File =
+            candidates.firstOrNull { it.exists() && it.isDirectory } ?: fallback
+
+        fun countDirectAndShallowFiles(dir: File): Int {
+            if (!dir.exists() || !dir.isDirectory) return 0
+            return dir.walkTopDown().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") }.count()
+        }
+
+        val messengerDir = resolveFirstExisting(
+            listOf(
+                File(root, "Pictures/Messenger"),
+                File(root, "Movies/Messenger"),
+                File(root, "Android/media/com.facebook.orca")
+            ),
+            File(root, "Pictures/Messenger")
+        )
+        val whatsappDir = resolveFirstExisting(
+            listOf(
+                File(root, "Android/media/com.whatsapp/WhatsApp/Media"),
+                File(root, "WhatsApp/Media"),
+                File(root, "WhatsApp")
+            ),
+            File(root, "Android/media/com.whatsapp/WhatsApp/Media")
+        )
+        val bluetoothDir = resolveFirstExisting(
+            listOf(
+                File(root, "Bluetooth"),
+                File(dlDir, "Bluetooth"),
+                File(root, "Download/Bluetooth")
+            ),
+            File(root, "Bluetooth")
+        )
+        val screenshotsDir = resolveFirstExisting(
+            listOf(
+                File(root, "Pictures/Screenshots"),
+                File(root, "DCIM/Screenshots")
+            ),
+            File(root, "Pictures/Screenshots")
+        )
+
+        listOf(
+            SourceShortcut("messenger", "Messenger", messengerDir.absolutePath, countDirectAndShallowFiles(messengerDir), messengerDir.exists()),
+            SourceShortcut("whatsapp", "WhatsApp", whatsappDir.absolutePath, countDirectAndShallowFiles(whatsappDir), whatsappDir.exists()),
+            SourceShortcut("downloads", "Downloads", dlDir.absolutePath, countDirectAndShallowFiles(dlDir), dlDir.exists()),
+            SourceShortcut("bluetooth", "Bluetooth", bluetoothDir.absolutePath, countDirectAndShallowFiles(bluetoothDir), bluetoothDir.exists()),
+            SourceShortcut("screenshots", "Screenshots", screenshotsDir.absolutePath, countDirectAndShallowFiles(screenshotsDir), screenshotsDir.exists())
+        )
+    }
+
+    suspend fun queryRecentTimeline(showHidden: Boolean): List<RecentBatch> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val calStart = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = calStart.timeInMillis
+        val yesterdayStart = todayStart - 24L * 3600 * 1000
+        val cutoff30d = now - 30L * 24 * 3600 * 1000
+
+        val combined = LinkedHashMap<String, DeviceFileItem>()
+        queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, showHidden)
+            .take(60)
+            .forEach { combined[it.path] = it }
+        queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, showHidden)
+            .take(30)
+            .forEach { combined[it.path] = it }
+        queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, showHidden)
+            .take(30)
+            .forEach { combined[it.path] = it }
+
+        val recentExts = setOf("apk", "pdf", "doc", "docx", "txt", "md", "zip", "rar", "7z", "xls", "xlsx", "csv")
+        walkVisibleFiles(showHidden)
+            .filter { it.modifiedAt >= cutoff30d && File(it.path).extension.lowercase() in recentExts }
+            .sortedByDescending { it.modifiedAt }
+            .take(40)
+            .forEach { combined.putIfAbsent(it.path, it) }
+
+        val recentSorted = combined.values
+            .filter { it.modifiedAt >= cutoff30d }
+            .sortedByDescending { it.modifiedAt }
+            .take(120)
+
+        fun dayBucketFor(ts: Long): Pair<String, Int> {
+            return when {
+                ts >= todayStart -> "Today" to 0
+                ts >= yesterdayStart -> "Yesterday" to 1
+                else -> {
+                    val daysAgo = (((todayStart - ts) / (24L * 3600 * 1000)) + 1).toInt().coerceAtLeast(2)
+                    if (daysAgo <= 7) "$daysAgo days ago" to daysAgo
+                    else SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ts)) to daysAgo
+                }
+            }
+        }
+
+        fun relativeTime(ts: Long): String {
+            val diffMin = ((now - ts) / 60_000L).coerceAtLeast(0L)
+            return when {
+                diffMin < 5L -> "Just now"
+                diffMin < 60L -> "${diffMin}m ago"
+                diffMin < 24L * 60L -> "${diffMin / 60L}h ago"
+                else -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
+            }
+        }
+
+        val groups = LinkedHashMap<String, MutableList<DeviceFileItem>>()
+        for (item in recentSorted) {
+            val (bucket, _) = dayBucketFor(item.modifiedAt)
+            val parentPath = File(item.path).parentFile?.absolutePath ?: ""
+            val key = "$bucket|$parentPath"
+            groups.getOrPut(key) { mutableListOf() }.add(item)
+        }
+
+        groups.entries.map { (key, groupItems) ->
+            val parts = key.split('|', limit = 2)
+            val bucket = parts[0]
+            val folderPath = parts.getOrElse(1) { "" }
+            val folderName = File(folderPath).name.ifBlank { "Device storage" }
+            val latest = groupItems.maxOfOrNull { it.modifiedAt } ?: 0L
+            RecentBatch(
+                id = key,
+                dateBucket = bucket,
+                folderName = folderName,
+                folderPath = folderPath,
+                timeLabel = relativeTime(latest),
+                latestTimestamp = latest,
+                items = groupItems.sortedByDescending { it.modifiedAt }
+            )
+        }.sortedByDescending { it.latestTimestamp }
+    }
+
+    suspend fun importDocumentUri(uri: Uri): Result<DeviceFileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = context.contentResolver
+            var displayName = "Cloud_Import_${System.currentTimeMillis()}"
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
+                }
+            }
+            val safeName = displayName.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val cloudDir = File(dlDir, "Cloud Imports").apply { mkdirs() }
+            val target = uniqueImportTarget(File(cloudDir, safeName))
+            resolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { out ->
+                    input.copyTo(out)
+                }
+            } ?: error("Unable to open selected cloud document.")
+            scanMediaPaths(listOf(target.absolutePath))
+            target.toDeviceFileItem()
+        }
+    }
+
+    private fun uniqueImportTarget(target: File): File {
+        if (!target.exists()) return target
+        val parent = target.parentFile ?: return target
+        val name = target.name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var c = 1
+        var candidate: File
+        do {
+            candidate = File(parent, "$base ($c)$ext")
+            c++
+        } while (candidate.exists())
+        return candidate
     }
 }

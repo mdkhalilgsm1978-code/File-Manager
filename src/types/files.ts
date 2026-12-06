@@ -26,7 +26,7 @@ export type SortField = 'name' | 'size' | 'date' | 'type';
 export type SortDirection = 'asc' | 'desc';
 export type ViewMode = 'list' | 'grid';
 export type ThemeMode = 'light' | 'dark' | 'system';
-export type NavTab = 'home' | 'browse' | 'tools' | 'settings';
+export type NavTab = 'home' | 'recents' | 'tags' | 'tools' | 'browse' | 'settings';
 
 export interface FileEntry {
   id: string;
@@ -51,6 +51,39 @@ export interface FileEntry {
   inSecureFolder: boolean;
   blobKey?: string;
   itemCount?: number;
+}
+
+export interface TagItem {
+  id: string;
+  name: string;
+  colorHex: string;
+  isPinned: boolean;
+  createdAt: number;
+}
+
+export interface CloudAccount {
+  id: string;
+  provider: string;
+  displayName: string;
+  accountLabel: string;
+  endpointUrl: string;
+  connectedAt: number;
+}
+
+export interface SourceShortcut {
+  id: string;
+  label: string;
+  folderName: string;
+  itemCount: number;
+}
+
+export interface RecentBatch {
+  id: string;
+  dateBucket: string;
+  folderName: string;
+  folderPath: string;
+  timeLabel: string;
+  items: FileEntry[];
 }
 
 export interface AppSettings {
@@ -130,6 +163,7 @@ export interface ApkInspectionResult {
 
 export type ToolScreen =
   | 'hub'
+  | 'cloud'
   | 'analyzer'
   | 'trash'
   | 'secure'

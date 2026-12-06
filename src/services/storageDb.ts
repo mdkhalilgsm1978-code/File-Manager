@@ -1,10 +1,14 @@
 import JSZip from 'jszip';
 import {
   AppSettings,
+  CloudAccount,
   FileEntry,
+  RecentBatch,
   SmartCategoryId,
+  SourceShortcut,
   StorageBreakdown,
   StorageVolume,
+  TagItem,
 } from '../types/files';
 import {
   classifyFileKind,
@@ -1516,4 +1520,229 @@ export async function getCategoryCounts(showHidden: boolean, largeThresholdBytes
     favorites: stats.favorites.count,
   };
 }
+
+const DEFAULT_TAGS: TagItem[] = [
+  { id: 'tag_important', name: 'Important', colorHex: '#3B82F6', isPinned: true, createdAt: 1 },
+  { id: 'tag_work', name: 'Work', colorHex: '#10B981', isPinned: false, createdAt: 2 },
+  { id: 'tag_study', name: 'Study', colorHex: '#8B5CF6', isPinned: false, createdAt: 3 },
+  { id: 'tag_life', name: 'Life', colorHex: '#F59E0B', isPinned: false, createdAt: 4 },
+];
+
+export async function getTags(): Promise<TagItem[]> {
+  const db = await openDb();
+  const record = await txPromise<{ key: string; value: TagItem[] } | undefined>(
+    db,
+    [STORE_META],
+    'readonly',
+    (tx) => reqToPromise(tx.objectStore(STORE_META).get('tags_v1'))
+  );
+  if (!record?.value) {
+    await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+      reqToPromise(tx.objectStore(STORE_META).put({ key: 'tags_v1', value: DEFAULT_TAGS }))
+    );
+    return DEFAULT_TAGS;
+  }
+  return [...record.value].sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    return a.createdAt - b.createdAt;
+  });
+}
+
+export async function saveTags(tags: TagItem[]): Promise<void> {
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'tags_v1', value: tags }))
+  );
+}
+
+export async function createTagItem(name: string, colorHex = '#3B82F6'): Promise<TagItem[]> {
+  const current = await getTags();
+  const trimmed = name.trim();
+  if (!trimmed || current.some((t) => t.name.toLowerCase() === trimmed.toLowerCase())) {
+    return current;
+  }
+  const next = [
+    ...current,
+    {
+      id: makeId('tag'),
+      name: trimmed,
+      colorHex,
+      isPinned: false,
+      createdAt: Date.now(),
+    },
+  ];
+  await saveTags(next);
+  return next;
+}
+
+export async function deleteTagItem(tagId: string): Promise<TagItem[]> {
+  const current = await getTags();
+  const next = current.filter((t) => t.id !== tagId);
+  await saveTags(next);
+  const links = await getTagLinks();
+  const updatedLinks: Record<string, string[]> = {};
+  for (const [k, ids] of Object.entries(links)) {
+    const filtered = ids.filter((id) => id !== tagId);
+    if (filtered.length > 0) updatedLinks[k] = filtered;
+  }
+  await saveTagLinks(updatedLinks);
+  return next;
+}
+
+export async function getTagLinks(): Promise<Record<string, string[]>> {
+  const db = await openDb();
+  const record = await txPromise<{ key: string; value: Record<string, string[]> } | undefined>(
+    db,
+    [STORE_META],
+    'readonly',
+    (tx) => reqToPromise(tx.objectStore(STORE_META).get('tag_links_v1'))
+  );
+  return record?.value || {};
+}
+
+async function saveTagLinks(links: Record<string, string[]>): Promise<void> {
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'tag_links_v1', value: links }))
+  );
+}
+
+export async function assignTagToEntries(tagId: string, entryIds: string[]): Promise<Record<string, string[]>> {
+  const links = await getTagLinks();
+  const list = new Set(links[tagId] || []);
+  for (const id of entryIds) list.add(id);
+  const next = { ...links, [tagId]: Array.from(list) };
+  await saveTagLinks(next);
+  return next;
+}
+
+export async function removeTagFromEntry(tagId: string, entryId: string): Promise<Record<string, string[]>> {
+  const links = await getTagLinks();
+  const next = {
+    ...links,
+    [tagId]: (links[tagId] || []).filter((id) => id !== entryId),
+  };
+  await saveTagLinks(next);
+  return next;
+}
+
+export async function getEntriesForTag(tagId: string): Promise<FileEntry[]> {
+  const [all, links] = await Promise.all([getAllEntriesRaw(), getTagLinks()]);
+  const targetIds = new Set(links[tagId] || []);
+  return all.filter((e) => !e.inTrash && !e.inSecureFolder && targetIds.has(e.id));
+}
+
+export async function getCloudAccounts(): Promise<CloudAccount[]> {
+  const db = await openDb();
+  const record = await txPromise<{ key: string; value: CloudAccount[] } | undefined>(
+    db,
+    [STORE_META],
+    'readonly',
+    (tx) => reqToPromise(tx.objectStore(STORE_META).get('cloud_accounts_v1'))
+  );
+  return record?.value || [];
+}
+
+export async function saveCloudAccount(account: Omit<CloudAccount, 'id' | 'connectedAt'>): Promise<CloudAccount[]> {
+  const current = await getCloudAccounts();
+  const nextItem: CloudAccount = {
+    ...account,
+    id: makeId('cloud'),
+    connectedAt: Date.now(),
+  };
+  const next = [nextItem, ...current];
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'cloud_accounts_v1', value: next }))
+  );
+  return next;
+}
+
+export async function removeCloudAccount(id: string): Promise<CloudAccount[]> {
+  const current = await getCloudAccounts();
+  const next = current.filter((a) => a.id !== id);
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'cloud_accounts_v1', value: next }))
+  );
+  return next;
+}
+
+export async function getSourcesSummary(showHidden: boolean): Promise<SourceShortcut[]> {
+  const all = await getAllEntriesRaw();
+  const visibleFiles = all.filter(
+    (e) => !e.isFolder && !e.inTrash && !e.inSecureFolder && (showHidden || !e.isHidden)
+  );
+  const countMatching = (patterns: string[]) =>
+    visibleFiles.filter((f) => {
+      const p = f.path.toLowerCase();
+      return patterns.some((pat) => p.includes(pat));
+    }).length;
+
+  return [
+    { id: 'messenger', label: 'Messenger', folderName: 'Messenger', itemCount: countMatching(['/messenger/']) },
+    { id: 'whatsapp', label: 'WhatsApp', folderName: 'WhatsApp', itemCount: countMatching(['/whatsapp/']) },
+    { id: 'downloads', label: 'Downloads', folderName: 'Downloads', itemCount: countMatching(['/downloads/']) },
+    { id: 'bluetooth', label: 'Bluetooth', folderName: 'Bluetooth', itemCount: countMatching(['/bluetooth/']) },
+    { id: 'screenshots', label: 'Screenshots', folderName: 'Screenshots', itemCount: countMatching(['/screenshots/', '/pictures/screenshots/']) },
+  ];
+}
+
+export async function getRecentTimelineBatches(showHidden: boolean): Promise<RecentBatch[]> {
+  const all = await getAllEntriesRaw();
+  const recentFiles = all
+    .filter((e) => !e.isFolder && !e.inTrash && !e.inSecureFolder && (showHidden || !e.isHidden))
+    .sort((a, b) => b.modifiedAt - a.modifiedAt)
+    .slice(0, 60);
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 24 * 3600 * 1000;
+
+  const getBucket = (ts: number): string => {
+    if (ts >= startOfToday) return 'Today';
+    if (ts >= startOfToday - dayMs) return 'Yesterday';
+    const daysAgo = Math.max(2, Math.floor((startOfToday - ts) / dayMs) + 1);
+    if (daysAgo <= 30) return `${daysAgo} days ago`;
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  };
+
+  const map = new Map<string, RecentBatch>();
+  for (const file of recentFiles) {
+    const bucket = getBucket(file.modifiedAt);
+    const segments = file.path.split('/').filter(Boolean);
+    const folderName = segments.length >= 2 ? segments[segments.length - 2] : 'Storage';
+    const folderPath = '/' + segments.slice(0, -1).join('/');
+    const key = `${bucket}::${folderPath}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.items.push(file);
+    } else {
+      map.set(key, {
+        id: key,
+        dateBucket: bucket,
+        folderName,
+        folderPath,
+        timeLabel: new Date(file.modifiedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        items: [file],
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+export async function openSourceFolderById(sourceId: string): Promise<FileEntry | null> {
+  const all = await getAllEntriesRaw();
+  const folders = all.filter((e) => e.isFolder && !e.inTrash && !e.inSecureFolder);
+  const match = folders.find((f) => f.name.toLowerCase() === sourceId.toLowerCase());
+  if (match) return match;
+  if (sourceId === 'downloads') {
+    return folders.find((f) => f.name.toLowerCase() === 'downloads') || null;
+  }
+  if (sourceId === 'screenshots') {
+    return folders.find((f) => f.name.toLowerCase() === 'pictures' || f.name.toLowerCase() === 'dcim') || null;
+  }
+  return null;
+}
+
 

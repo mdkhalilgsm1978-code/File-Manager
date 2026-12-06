@@ -211,9 +211,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-3xl space-y-4">
+      {/* Primary Toggle Card: Display hidden files */}
+      <section className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228]">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              Display hidden files
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Show dot-prefixed folders and .nomedia items
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={settings.showHidden}
+            onClick={() => onUpdateSettings({ showHidden: !settings.showHidden })}
+            className={`w-12 h-7 rounded-full transition-colors p-1 flex items-center ${
+              settings.showHidden ? 'bg-blue-600 justify-end' : 'bg-slate-300 dark:bg-slate-700 justify-start'
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
+          </button>
+        </div>
+      </section>
+
       {/* Appearance */}
-      <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 space-y-4">
+      <section className="p-5 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] space-y-4">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Appearance</h2>
 
         <div className="grid grid-cols-3 gap-2">
@@ -232,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className={`py-3 px-3 rounded-2xl border text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
                   active
                     ? 'bg-blue-600 border-blue-600 text-white'
-                    : 'bg-slate-50 dark:bg-[#0D1117] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    : 'bg-slate-50 dark:bg-[#16161A] border-slate-200 dark:border-[#222228] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 {t.icon}
@@ -244,7 +268,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Display & Sorting */}
-      <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 space-y-5">
+      <section className="p-5 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] space-y-5">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
           Display & Browsing
         </h2>
@@ -376,7 +400,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Security & Storage */}
-      <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 space-y-4">
+      <section className="p-5 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] space-y-4">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
           Security & Storage Maintenance
         </h2>
@@ -460,7 +484,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* App Updates */}
-      <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 space-y-4">
+      <section className="p-5 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -511,7 +535,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* About */}
-      <section className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 flex items-start gap-3.5">
+      <section className="p-5 rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] flex items-start gap-3.5">
         <div className="w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-600 dark:text-slate-300">
           <Info className="w-5 h-5" />
         </div>

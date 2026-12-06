@@ -83,7 +83,7 @@ jobs:
               echo "Error: android/app/debug.keystore not found."
               exit 1
             fi
-            keytool -list -keystore android/app/debug.keystore -storepass android -storetype PKCS12
+            keytool -list -keystore android/app/debug.keystore -storepass foliofiles -storetype PKCS12
           fi
 
       - name: Build Release APK
@@ -98,11 +98,15 @@ jobs:
       - name: Prepare Release APK & Notes
         run: |
           mkdir -p release-apks
-          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk release-apks/FolioFiles-release.apk
-          else
-            cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-apks/FolioFiles-release.apk
+          FOUND_APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' ! -name '*unsigned*' | head -n 1 || true)
+          if [ -z "$FOUND_APK" ]; then
+            FOUND_APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
           fi
+          if [ -z "$FOUND_APK" ]; then
+            echo "Error: No release APK produced."
+            exit 1
+          fi
+          cp "$FOUND_APK" release-apks/FolioFiles-release.apk
           ls -lh release-apks/
 
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")

@@ -1,48 +1,68 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Home,
+  Bookmark,
+  Clock,
+  Folder,
   Moon,
+  Pin,
   Settings as SettingsIcon,
+  SlidersHorizontal,
   Sun,
-  Wrench,
 } from 'lucide-react';
 import {
   AppSettings,
+  CloudAccount,
   FileEntry,
   NavTab,
   ProgressTask,
+  RecentBatch,
   SmartCategoryId,
   SortDirection,
   SortField,
+  SourceShortcut,
   StorageBreakdown,
   StorageVolume,
+  TagItem,
   ToolScreen,
   ViewMode,
 } from './types/files';
 import {
+  assignTagToEntries,
   CategoryStat,
   copyEntries,
   createFolder,
   createOrUpdateTextFile,
+  createTagItem,
   createZipArchive,
   DEFAULT_SETTINGS,
+  deleteTagItem,
   ensureSeeded,
   extractZipArchive,
   getBlob,
   getCategoryStats,
+  getCloudAccounts,
+  getEntriesForTag,
+  getRecentTimelineBatches,
   getSettings,
   getSmartCategoryEntries,
   getSmartCategoryFilesInFolder,
   getSmartCategoryFolders,
+  getSourcesSummary,
   getStorageBreakdown,
+  getTagLinks,
+  getTags,
   importFiles,
   listDirectory,
   markAccessed,
   moveEntries,
   moveToSecureFolder,
   moveToTrash,
+  openSourceFolderById,
+  removeCloudAccount,
+  removeTagFromEntry,
   renameEntry,
+  saveCloudAccount,
   saveSettings,
   searchEntries,
   setFavoritesBulk,
@@ -52,6 +72,8 @@ import { shareFileBlob, triggerBlobDownload } from './services/localMountService
 import { isTextEditable, sortEntries } from './utils/formatters';
 import { FolioLogoSvg } from './components/FileIcon';
 import { HomeView } from './components/views/HomeView';
+import { RecentsView } from './components/views/RecentsView';
+import { TagsView } from './components/views/TagsView';
 import { BrowseView } from './components/views/BrowseView';
 import { ToolsView } from './components/views/ToolsView';
 import { SettingsView } from './components/views/SettingsView';
@@ -87,7 +109,7 @@ export default function App() {
   // Browse state
   const [volume, setVolume] = useState<StorageVolume>('internal');
   const [breadcrumbs, setBreadcrumbs] = useState<{ id: string | null; name: string }[]>([
-    { id: null, name: 'Internal Storage' },
+    { id: null, name: 'Device storage' },
   ]);
   const [activeCategory, setActiveCategory] = useState<SmartCategoryId | null>(null);
   const [activeCategoryFolder, setActiveCategoryFolder] = useState<string | null>(null);
@@ -97,7 +119,7 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const browseSeqRef = useRef(0);
 
-  // Home & Tools summary state
+  // Home, Recents, Tags & Cloud state
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
   const [categoryStats, setCategoryStats] = useState<Record<SmartCategoryId, CategoryStat>>({
     images: { count: 0, bytes: 0 },
@@ -112,6 +134,14 @@ export default function App() {
     favorites: { count: 0, bytes: 0 },
   });
   const [favoriteFiles, setFavoriteFiles] = useState<FileEntry[]>([]);
+  const [sources, setSources] = useState<SourceShortcut[]>([]);
+  const [recentBatches, setRecentBatches] = useState<RecentBatch[]>([]);
+  const [tags, setTags] = useState<TagItem[]>([]);
+  const [tagLinks, setTagLinks] = useState<Record<string, string[]>>({});
+  const [selectedTag, setSelectedTag] = useState<TagItem | null>(null);
+  const [selectedTagEntries, setSelectedTagEntries] = useState<FileEntry[]>([]);
+  const [cloudAccounts, setCloudAccounts] = useState<CloudAccount[]>([]);
+  const [tagPromptIds, setTagPromptIds] = useState<string[] | null>(null);
 
   // Viewers & Modals
   const [imageViewer, setImageViewer] = useState<{ list: FileEntry[]; initialId: string } | null>(null);
@@ -156,17 +186,34 @@ export default function App() {
 
   const currentFolderId = breadcrumbs[breadcrumbs.length - 1]?.id ?? null;
 
-  const refreshSummaries = useCallback(async (cfg: AppSettings) => {
-    const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
-    const [bd, stats, favs] = await Promise.all([
-      getStorageBreakdown(),
-      getCategoryStats(cfg.showHidden, thresholdBytes),
-      getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
-    ]);
-    setBreakdown(bd);
-    setCategoryStats(stats);
-    setFavoriteFiles(favs);
-  }, []);
+  const refreshSummaries = useCallback(
+    async (cfg: AppSettings) => {
+      const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
+      const [bd, stats, favs, srcList, recents, tagList, links, clouds] = await Promise.all([
+        getStorageBreakdown(),
+        getCategoryStats(cfg.showHidden, thresholdBytes),
+        getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
+        getSourcesSummary(cfg.showHidden),
+        getRecentTimelineBatches(cfg.showHidden),
+        getTags(),
+        getTagLinks(),
+        getCloudAccounts(),
+      ]);
+      setBreakdown(bd);
+      setCategoryStats(stats);
+      setFavoriteFiles(favs);
+      setSources(srcList);
+      setRecentBatches(recents);
+      setTags(tagList);
+      setTagLinks(links);
+      setCloudAccounts(clouds);
+      if (selectedTag) {
+        const tagged = await getEntriesForTag(selectedTag.id);
+        setSelectedTagEntries(tagged);
+      }
+    },
+    [selectedTag]
+  );
 
   const refreshBrowseEntries = useCallback(
     async (cfg: AppSettings) => {
@@ -318,7 +365,6 @@ export default function App() {
     } else if (entry.kind === 'document' || isTextEditable(entry)) {
       setDocViewer(entry);
     } else {
-      // Fallback: inspect properties or offer download
       setPropertiesEntry(entry);
     }
   };
@@ -346,6 +392,7 @@ export default function App() {
       | 'move'
       | 'delete'
       | 'favorite'
+      | 'tag'
       | 'share'
       | 'properties'
       | 'compress'
@@ -361,6 +408,9 @@ export default function App() {
         break;
       case 'move':
         setDestState({ kind: 'move', ids: [entry.id] });
+        break;
+      case 'tag':
+        setTagPromptIds([entry.id]);
         break;
       case 'favorite': {
         const updated = await toggleFavorite(entry.id);
@@ -407,7 +457,7 @@ export default function App() {
   };
 
   const handleBulkAction = async (
-    action: 'copy' | 'move' | 'delete' | 'compress' | 'favorite' | 'secure'
+    action: 'copy' | 'move' | 'delete' | 'compress' | 'favorite' | 'tag' | 'secure'
   ) => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
@@ -418,6 +468,9 @@ export default function App() {
         break;
       case 'move':
         setDestState({ kind: 'move', ids });
+        break;
+      case 'tag':
+        setTagPromptIds(ids);
         break;
       case 'compress':
         setPromptState({
@@ -465,7 +518,7 @@ export default function App() {
     setActiveCategory(null);
     setActiveCategoryFolder(null);
     setSearchQuery('');
-    setBreadcrumbs([{ id: null, name: v === 'internal' ? 'Internal Storage' : 'SD Card' }]);
+    setBreadcrumbs([{ id: null, name: v === 'internal' ? 'Device storage' : 'SD Card' }]);
   };
 
   const handleBrowseBack = () => {
@@ -497,15 +550,31 @@ export default function App() {
     setActiveTab('home');
   };
 
+  const handleSelectTag = async (tag: TagItem | null) => {
+    setSelectedTag(tag);
+    if (tag) {
+      const items = await getEntriesForTag(tag.id);
+      setSelectedTagEntries(items);
+    } else {
+      setSelectedTagEntries([]);
+    }
+  };
+
   const browseMode: 'directory' | 'category' | 'search' = searchQuery.trim()
     ? 'search'
     : activeCategory
     ? 'category'
     : 'directory';
 
-  const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'home', label: 'Home', icon: <Home className="w-5 h-5" /> },
-    { id: 'tools', label: 'Tools', icon: <Wrench className="w-5 h-5" /> },
+  const mobileNavItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'home', label: 'Files', icon: <Folder className="w-5 h-5" /> },
+    { id: 'recents', label: 'Recents', icon: <Clock className="w-5 h-5" /> },
+    { id: 'tags', label: 'Tag', icon: <Bookmark className="w-5 h-5" /> },
+    { id: 'tools', label: 'Tools', icon: <SlidersHorizontal className="w-5 h-5" /> },
+  ];
+
+  const desktopNavItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
+    ...mobileNavItems,
     { id: 'settings', label: 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
   ];
 
@@ -517,17 +586,21 @@ export default function App() {
 
   const pageTitle =
     activeTab === 'home'
-      ? 'Dashboard'
+      ? 'Files'
+      : activeTab === 'recents'
+      ? 'Recents'
+      : activeTab === 'tags'
+      ? selectedTag?.name || 'Tag'
       : activeTab === 'browse'
-      ? 'File Explorer'
+      ? 'Device storage'
       : activeTab === 'tools'
       ? 'Tools'
       : 'Settings';
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#F6F8FC] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#F6F7F9] dark:bg-[#000000] text-slate-900 dark:text-slate-100">
       {/* Desktop Navigation Rail */}
-      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-60 shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#161B22] p-3 lg:p-4 justify-between sticky top-0 h-screen">
+      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-60 shrink-0 border-r border-slate-200/80 dark:border-[#1E1E24] bg-white dark:bg-[#0B0B0D] p-3 lg:p-4 justify-between sticky top-0 h-screen">
         <div className="space-y-6">
           <div className="px-2 py-1.5 flex items-center gap-3">
             <FolioLogoSvg className="w-9 h-9 shrink-0" />
@@ -537,7 +610,7 @@ export default function App() {
           </div>
 
           <nav className="space-y-1.5" aria-label="Primary navigation">
-            {navItems.map((item) => {
+            {desktopNavItems.map((item) => {
               const active =
                 activeTab === item.id || (item.id === 'home' && activeTab === 'browse');
               return (
@@ -546,11 +619,12 @@ export default function App() {
                   onClick={() => {
                     setActiveTab(item.id);
                     if (item.id === 'tools') setToolScreen('hub');
+                    if (item.id === 'tags') setSelectedTag(null);
                   }}
                   className={`w-full flex items-center justify-center lg:justify-start gap-3 px-3 py-3 rounded-2xl text-sm font-medium transition-colors ${
                     active
-                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      ? 'bg-blue-50 text-blue-700 dark:bg-[#1C1C22] dark:text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#141418]'
                   }`}
                 >
                   {item.icon}
@@ -563,7 +637,7 @@ export default function App() {
 
         <button
           onClick={() => updateSettings({ theme: isDarkActive ? 'light' : 'dark' })}
-          className="flex items-center justify-center lg:justify-start gap-3 px-3 py-2.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+          className="flex items-center justify-center lg:justify-start gap-3 px-3 py-2.5 rounded-2xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#141418] transition-colors"
         >
           {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           <span className="hidden lg:inline">{isDarkActive ? 'Light Mode' : 'Dark Mode'}</span>
@@ -573,44 +647,54 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 pb-20 md:pb-8">
         {/* Top App Bar */}
-        <header className="sticky top-0 z-30 h-14 px-4 md:px-8 bg-[#F6F8FC]/90 dark:bg-[#0D1117]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 px-4 md:px-8 bg-[#F6F7F9]/90 dark:bg-[#000000]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-[#1E1E24] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            {activeTab === 'browse' && (
+            {(activeTab === 'browse' || activeTab === 'settings') && (
               <button
-                onClick={handleBrowseBack}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                onClick={() => {
+                  if (activeTab === 'settings') setActiveTab('home');
+                  else handleBrowseBack();
+                }}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-[#1C1C22] text-slate-700 dark:text-slate-200"
                 aria-label="Back"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
-            <div className="md:hidden flex items-center gap-2.5 min-w-0">
-              <FolioLogoSvg className="w-7 h-7 shrink-0" />
-              <span className="font-display font-bold text-base tracking-tight whitespace-nowrap">
-                Folio Files
-              </span>
-            </div>
-            <span className="hidden md:inline font-display font-semibold text-base text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            <span className="font-display font-bold text-xl tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate">
               {pageTitle}
             </span>
           </div>
 
-          <button
-            onClick={() => updateSettings({ theme: isDarkActive ? 'light' : 'dark' })}
-            className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
-            aria-label="Toggle theme"
-          >
-            {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-1">
+            {activeTab !== 'settings' && (
+              <button
+                onClick={() => setActiveTab('settings')}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-[#1C1C22] text-slate-600 dark:text-slate-300"
+                aria-label="Settings"
+              >
+                <SettingsIcon className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              onClick={() => updateSettings({ theme: isDarkActive ? 'light' : 'dark' })}
+              className="md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-slate-200/70 dark:hover:bg-[#1C1C22] text-slate-600 dark:text-slate-300"
+              aria-label="Toggle theme"
+            >
+              {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 py-5 md:py-7">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 py-4 md:py-6">
           {!ready ? (
             <div className="py-20 text-center text-sm text-slate-500">Initializing storage...</div>
           ) : activeTab === 'home' ? (
             <HomeView
               breakdown={breakdown}
               categoryStats={categoryStats}
+              sources={sources}
+              cloudAccounts={cloudAccounts}
               settings={settings}
               onOpenCategory={(cat) => {
                 setRawEntries([]);
@@ -624,6 +708,35 @@ export default function App() {
                 handleSwitchVolume(vol);
                 setActiveTab('browse');
               }}
+              onOpenSource={async (sourceId) => {
+                const folder = await openSourceFolderById(sourceId);
+                if (folder) {
+                  setSearchQuery('');
+                  setActiveCategory(null);
+                  setActiveCategoryFolder(null);
+                  setVolume(folder.volume);
+                  setBreadcrumbs([
+                    { id: null, name: 'Device storage' },
+                    { id: folder.id, name: folder.name },
+                  ]);
+                  setActiveTab('browse');
+                } else {
+                  handleSwitchVolume('internal');
+                  setActiveTab('browse');
+                }
+              }}
+              onOpenCloudHub={() => {
+                setActiveTab('tools');
+                setToolScreen('cloud');
+              }}
+              onOpenSecureVault={() => {
+                setActiveTab('tools');
+                setToolScreen('secure');
+              }}
+              onOpenRecycleBin={() => {
+                setActiveTab('tools');
+                setToolScreen('trash');
+              }}
               onOpenAnalyzer={() => {
                 setActiveTab('tools');
                 setToolScreen('analyzer');
@@ -632,6 +745,45 @@ export default function App() {
                 handleSwitchVolume('internal');
                 setActiveTab('browse');
               }}
+            />
+          ) : activeTab === 'recents' ? (
+            <RecentsView
+              batches={recentBatches}
+              onOpenFile={(entry, list) => handleOpenEntry(entry, list)}
+              onOpenFolderPath={(folderPath) => {
+                const seg = folderPath.split('/').filter(Boolean).pop() || 'Device storage';
+                handleSwitchVolume('internal');
+                setSearchQuery(seg === 'Internal Storage' || seg === 'Device storage' ? '' : '');
+                setActiveTab('browse');
+              }}
+              onRefresh={refreshAll}
+            />
+          ) : activeTab === 'tags' ? (
+            <TagsView
+              tags={tags}
+              tagLinks={tagLinks}
+              selectedTag={selectedTag}
+              selectedTagEntries={selectedTagEntries}
+              onSelectTag={handleSelectTag}
+              onCreateTag={async (name, color) => {
+                const updated = await createTagItem(name, color);
+                setTags(updated);
+                notify(`Created tag "${name}".`);
+              }}
+              onDeleteTag={async (tag) => {
+                const updated = await deleteTagItem(tag.id);
+                setTags(updated);
+                setSelectedTag(null);
+                setTagLinks(await getTagLinks());
+                notify(`Removed tag "${tag.name}".`);
+              }}
+              onUntagEntry={async (tagId, entryId) => {
+                const links = await removeTagFromEntry(tagId, entryId);
+                setTagLinks(links);
+                setSelectedTagEntries(await getEntriesForTag(tagId));
+                notify('Removed from tag.');
+              }}
+              onOpenFile={(entry, list) => handleOpenEntry(entry, list)}
             />
           ) : activeTab === 'browse' ? (
             <BrowseView
@@ -696,8 +848,26 @@ export default function App() {
               onNavigateScreen={setToolScreen}
               breakdown={breakdown}
               favorites={favoriteFiles}
+              cloudAccounts={cloudAccounts}
               settings={settings}
               onUpdateSettings={updateSettings}
+              onAddCloudAccount={async (acct) => {
+                const updated = await saveCloudAccount(acct);
+                setCloudAccounts(updated);
+                notify(`Connected ${acct.displayName}.`);
+              }}
+              onRemoveCloudAccount={async (id) => {
+                const updated = await removeCloudAccount(id);
+                setCloudAccounts(updated);
+                notify('Disconnected cloud account.');
+              }}
+              onImportCloudFiles={(fileList) => {
+                const files = Array.from(fileList);
+                runProgressTask(`Importing ${files.length} cloud file(s)...`, async (onProgress) => {
+                  await importFiles(files, currentFolderId, volume, onProgress);
+                });
+                notify(`Imported ${files.length} file(s) from Cloud Picker.`);
+              }}
               onOpenFile={(entry) => handleOpenEntry(entry)}
               onRefreshAll={refreshAll}
               onNotify={notify}
@@ -714,12 +884,12 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation (Material 3) */}
+      {/* Mobile Fixed Bottom Navigation */}
       <nav
         aria-label="Bottom navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 pb-safe bg-white/95 dark:bg-[#161B22]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 pb-safe bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#1E1E24] grid grid-cols-4 items-center"
       >
-        {navItems.map((item) => {
+        {mobileNavItems.map((item) => {
           const active = activeTab === item.id || (item.id === 'home' && activeTab === 'browse');
           return (
             <button
@@ -727,16 +897,17 @@ export default function App() {
               onClick={() => {
                 setActiveTab(item.id);
                 if (item.id === 'tools') setToolScreen('hub');
+                if (item.id === 'tags') setSelectedTag(null);
               }}
               className={`flex flex-col items-center justify-center h-full transition-colors ${
                 active
-                  ? 'text-blue-600 dark:text-blue-400'
+                  ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               <div
                 className={`px-4 py-1 rounded-full transition-colors ${
-                  active ? 'bg-blue-50 dark:bg-blue-950/70' : ''
+                  active ? 'bg-slate-200/70 dark:bg-[#1C1C22]' : ''
                 }`}
               >
                 {item.icon}
@@ -746,6 +917,57 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Tag Picker Modal */}
+      {tagPromptIds && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setTagPromptIds(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm p-5 rounded-3xl bg-white dark:bg-[#16161A] border border-slate-200 dark:border-[#26262E] space-y-3 shadow-2xl"
+          >
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Add to Tag
+            </h3>
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {tags.map((tag) => (
+                <button
+                  key={tag.id}
+                  onClick={async () => {
+                    const updated = await assignTagToEntries(tag.id, tagPromptIds);
+                    setTagLinks(updated);
+                    setSelectedIds(new Set());
+                    setTagPromptIds(null);
+                    notify(`Tagged ${tagPromptIds.length} item(s) as "${tag.name}".`);
+                  }}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] hover:border-blue-500 text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full"
+                      style={{ backgroundColor: tag.colorHex }}
+                    />
+                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                      {tag.name}
+                    </span>
+                  </div>
+                  {tag.isPinned && <Pin className="w-3.5 h-3.5 text-slate-400" />}
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                onClick={() => setTagPromptIds(null)}
+                className="px-4 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Media Viewers & Inspectors */}
       {imageViewer && (
@@ -947,7 +1169,7 @@ export default function App() {
 
       {/* Background Progress Banner */}
       {task && (
-        <div className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-80 z-50 p-4 rounded-2xl bg-white dark:bg-[#1E2530] border border-slate-200 dark:border-slate-700 shadow-xl space-y-2">
+        <div className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-80 z-50 p-4 rounded-2xl bg-white dark:bg-[#1C1C22] border border-slate-200 dark:border-[#2E2E36] shadow-xl space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-slate-800 dark:text-slate-100">
             <span className="truncate">{task.label}</span>
             <span className="font-mono-tabular">

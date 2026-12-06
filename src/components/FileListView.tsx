@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bookmark,
   Check,
   Copy,
   Edit2,
@@ -32,6 +33,7 @@ interface FileListViewProps {
       | 'move'
       | 'delete'
       | 'favorite'
+      | 'tag'
       | 'share'
       | 'properties'
       | 'compress'
@@ -170,7 +172,7 @@ export const FileListView: React.FC<FileListViewProps> = ({
   const renderContextMenu = (entry: FileEntry) => {
     if (openMenuId !== entry.id) return null;
     const menuItems: {
-      key: 'rename' | 'copy' | 'move' | 'favorite' | 'compress' | 'secure' | 'share' | 'properties' | 'delete';
+      key: 'rename' | 'copy' | 'move' | 'tag' | 'favorite' | 'compress' | 'secure' | 'share' | 'properties' | 'delete';
       label: string;
       icon: React.ReactNode;
       danger?: boolean;
@@ -179,6 +181,12 @@ export const FileListView: React.FC<FileListViewProps> = ({
       { key: 'rename', label: 'Rename', icon: <Edit2 className="w-4 h-4" /> },
       { key: 'copy', label: 'Copy to...', icon: <Copy className="w-4 h-4" /> },
       { key: 'move', label: 'Move to...', icon: <FolderInput className="w-4 h-4" /> },
+      {
+        key: 'tag',
+        label: 'Add to Tag...',
+        icon: <Bookmark className="w-4 h-4" />,
+        hidden: hideSecureOption,
+      },
       {
         key: 'favorite',
         label: entry.isFavorite ? 'Remove favorite' : 'Add to favorites',
@@ -242,7 +250,7 @@ export const FileListView: React.FC<FileListViewProps> = ({
               className={`group relative rounded-2xl p-3 border transition-all cursor-pointer select-none ${
                 isSelected
                   ? 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-500'
-                  : 'bg-white dark:bg-[#161B22] border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  : 'bg-white dark:bg-[#121214] border-slate-200/80 dark:border-[#222228] hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
               <div className="flex items-start justify-between gap-2 mb-3">
@@ -299,7 +307,7 @@ export const FileListView: React.FC<FileListViewProps> = ({
   }
 
   return (
-    <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80">
+    <div className="rounded-2xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228]">
       {entries.map((entry) => {
         const isSelected = selectedIds.has(entry.id);
         return (
