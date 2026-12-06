@@ -54,12 +54,12 @@ const PRIMARY_TILES: {
   bg: string;
   icon: React.ReactNode;
 }[] = [
-  { id: 'images', label: 'Photos', bg: 'bg-blue-600', icon: <ImageIcon className="w-5 h-5 text-white" /> },
-  { id: 'videos', label: 'Videos', bg: 'bg-violet-600', icon: <Video className="w-5 h-5 text-white" /> },
-  { id: 'audio', label: 'Audio', bg: 'bg-orange-600', icon: <Music className="w-5 h-5 text-white" /> },
-  { id: 'documents', label: 'Documents', bg: 'bg-sky-600', icon: <FileText className="w-5 h-5 text-white" /> },
-  { id: 'apk', label: 'APKs', bg: 'bg-emerald-600', icon: <Package className="w-5 h-5 text-white" /> },
-  { id: 'archives', label: 'Archives', bg: 'bg-[#8D7155]', icon: <FileArchive className="w-5 h-5 text-white" /> },
+  { id: 'images', label: 'Photos', bg: 'bg-gradient-to-br from-blue-400 via-blue-600 to-indigo-700 shadow-blue-500/25', icon: <ImageIcon className="w-5 h-5 text-white drop-shadow-sm" /> },
+  { id: 'videos', label: 'Videos', bg: 'bg-gradient-to-br from-violet-400 via-violet-600 to-purple-700 shadow-violet-500/25', icon: <Video className="w-5 h-5 text-white drop-shadow-sm" /> },
+  { id: 'audio', label: 'Audio', bg: 'bg-gradient-to-br from-amber-400 via-orange-500 to-red-600 shadow-orange-500/25', icon: <Music className="w-5 h-5 text-white drop-shadow-sm" /> },
+  { id: 'documents', label: 'Documents', bg: 'bg-gradient-to-br from-sky-400 via-sky-600 to-blue-700 shadow-sky-500/25', icon: <FileText className="w-5 h-5 text-white drop-shadow-sm" /> },
+  { id: 'apk', label: 'APKs', bg: 'bg-gradient-to-br from-emerald-400 via-emerald-600 to-teal-700 shadow-emerald-500/25', icon: <Package className="w-5 h-5 text-white drop-shadow-sm" /> },
+  { id: 'archives', label: 'Archives', bg: 'bg-gradient-to-br from-amber-500 via-[#8D7155] to-stone-700 shadow-amber-700/25', icon: <FileArchive className="w-5 h-5 text-white drop-shadow-sm" /> },
 ];
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -92,15 +92,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const sourceMeta = (id: string) => {
     switch (id) {
       case 'messenger':
-        return { bg: 'bg-[#0084FF]', icon: <Send className="w-4 h-4 text-white" /> };
+        return { bg: 'bg-gradient-to-br from-sky-400 to-blue-600 shadow-sm shadow-blue-500/25', icon: <Send className="w-4 h-4 text-white" /> };
       case 'whatsapp':
-        return { bg: 'bg-[#22C55E]', icon: <MessageCircle className="w-4 h-4 text-white" /> };
+        return { bg: 'bg-gradient-to-br from-emerald-400 to-green-600 shadow-sm shadow-green-500/25', icon: <MessageCircle className="w-4 h-4 text-white" /> };
       case 'downloads':
-        return { bg: 'bg-[#16A34A]', icon: <Download className="w-4 h-4 text-white" /> };
+        return { bg: 'bg-gradient-to-br from-green-400 to-emerald-700 shadow-sm shadow-emerald-500/25', icon: <Download className="w-4 h-4 text-white" /> };
       case 'bluetooth':
-        return { bg: 'bg-[#2563EB]', icon: <Bluetooth className="w-4 h-4 text-white" /> };
+        return { bg: 'bg-gradient-to-br from-blue-400 to-indigo-700 shadow-sm shadow-blue-500/25', icon: <Bluetooth className="w-4 h-4 text-white" /> };
       default:
-        return { bg: 'bg-[#7C3AED]', icon: <Camera className="w-4 h-4 text-white" /> };
+        return { bg: 'bg-gradient-to-br from-violet-400 to-purple-700 shadow-sm shadow-violet-500/25', icon: <Camera className="w-4 h-4 text-white" /> };
     }
   };
 
@@ -202,10 +202,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <button
                 key={tile.id}
                 onClick={() => onOpenCategory(tile.id)}
-                className="flex flex-col items-center justify-center text-center py-3.5 px-2 rounded-2xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] hover:border-slate-300 dark:hover:border-slate-700 transition-colors active:scale-[0.98]"
+                className="group flex flex-col items-center justify-center text-center py-3.5 px-2 rounded-2xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] hover:border-slate-300 dark:hover:border-slate-700 hover:-translate-y-0.5 transition-all active:scale-[0.97]"
               >
-                <div className={`w-10 h-10 rounded-xl ${tile.bg} flex items-center justify-center`}>
-                  {tile.icon}
+                <div className={`relative w-11 h-11 rounded-2xl ${tile.bg} shadow-md flex items-center justify-center overflow-hidden group-hover:scale-105 transition-transform`}>
+                  <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
+                  <div className="relative z-10">{tile.icon}</div>
                 </div>
                 <span className="mt-2 text-xs font-medium text-slate-900 dark:text-slate-100 truncate w-full">
                   {tile.label}

@@ -1,6 +1,28 @@
 import JSZip from 'jszip';
 import { ApkInspectionResult, ZipEntryInfo } from '../types/files';
 
+const apkIconCache = new Map<string, string | null>();
+const tempPreviewBlobMap = new Map<string, Blob>();
+
+export function registerTempPreviewBlob(blob: Blob): string {
+  const key = `zip_preview_${crypto.randomUUID()}`;
+  tempPreviewBlobMap.set(key, blob);
+  return key;
+}
+
+export function getTempPreviewBlob(key: string): Blob | null {
+  return tempPreviewBlobMap.get(key) || null;
+}
+
+export function revokeTempPreviewBlob(key?: string): void {
+  if (!key) return;
+  tempPreviewBlobMap.delete(key);
+}
+
+export function clearTempPreviewBlobs(): void {
+  tempPreviewBlobMap.clear();
+}
+
 export async function inspectZipBlob(blob: Blob): Promise<ZipEntryInfo[]> {
   const zip = await JSZip.loadAsync(blob);
   const items: ZipEntryInfo[] = [];
@@ -38,7 +60,6 @@ function extractReadableStrings(bytes: Uint8Array): string[] {
   const results: string[] = [];
   let current = '';
 
-  // Scan ASCII / UTF-8 printable sequences
   for (let i = 0; i < bytes.length; i++) {
     const b = bytes[i];
     if (b >= 32 && b <= 126) {
@@ -50,7 +71,6 @@ function extractReadableStrings(bytes: Uint8Array): string[] {
   }
   if (current.length >= 4) results.push(current);
 
-  // Also scan UTF-16LE strings commonly stored inside Android Binary XML (AXML) string pools
   let utf16 = '';
   for (let i = 0; i + 1 < bytes.length; i += 2) {
     const lo = bytes[i];
@@ -67,6 +87,84 @@ function extractReadableStrings(bytes: Uint8Array): string[] {
   return Array.from(new Set(results));
 }
 
+function pickBestIconEntry(zip: JSZip): JSZip.JSZipObject | null {
+  let best: JSZip.JSZipObject | null = null;
+  let bestScore = -1;
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const p = entry.name.toLowerCase();
+    if (!/\.(png|webp|jpg|jpeg)$/i.test(p)) continue;
+    let score = 0;
+    if (/ic_launcher(_round)?\.(png|webp)$/i.test(p)) score += 100;
+    else if (/launcher|app_icon|icon\.(png|webp)$/i.test(p)) score += 60;
+    else if (p.startsWith('res/mipmap')) score += 40;
+    else if (p.startsWith('res/drawable')) score += 20;
+    else continue;
+
+    if (p.includes('xxxhdpi')) score += 15;
+    else if (p.includes('xxhdpi')) score += 12;
+    else if (p.includes('xhdpi')) score += 9;
+    else if (p.includes('hdpi')) score += 6;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = entry;
+    }
+  }
+  return best;
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function extractApkIconDataUrl(
+  blobKey: string,
+  loadBlob: (key: string) => Promise<Blob | null>
+): Promise<string | null> {
+  if (apkIconCache.has(blobKey)) {
+    return apkIconCache.get(blobKey) ?? null;
+  }
+  try {
+    const blob = await loadBlob(blobKey);
+    if (!blob) return null;
+    const zip = await JSZip.loadAsync(blob);
+    const iconEntry = pickBestIconEntry(zip);
+    if (!iconEntry) {
+      apkIconCache.set(blobKey, null);
+      return null;
+    }
+    const iconBlob = await iconEntry.async('blob');
+    const url = await blobToDataUrl(iconBlob);
+    apkIconCache.set(blobKey, url);
+    return url;
+  } catch {
+    apkIconCache.set(blobKey, null);
+    return null;
+  }
+}
+
+export function createGeneratedAppIconDataUrl(glyph: string, accentHex: string): string {
+  const safeGlyph = glyph.slice(0, 2).toUpperCase();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+    <defs>
+      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="${accentHex}"/>
+        <stop offset="100%" stop-color="#0F172A"/>
+      </linearGradient>
+    </defs>
+    <rect x="4" y="4" width="88" height="88" rx="22" fill="url(#g)"/>
+    <rect x="5" y="5" width="86" height="42" rx="21" fill="#ffffff" fill-opacity="0.14"/>
+    <text x="48" y="55" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="32" font-weight="700">${safeGlyph}</text>
+  </svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export async function inspectApkBlob(blob: Blob, fileName: string): Promise<ApkInspectionResult> {
   const zip = await JSZip.loadAsync(blob);
   const entries = Object.values(zip.files);
@@ -78,7 +176,6 @@ export async function inspectApkBlob(blob: Blob, fileName: string): Promise<ApkI
   let assetsAndOtherBytes = 0;
   const abiSet = new Set<string>();
   const signatureFiles: string[] = [];
-  let iconEntry: JSZip.JSZipObject | null = null;
 
   for (const entry of entries) {
     if (entry.dir) continue;
@@ -101,12 +198,6 @@ export async function inspectApkBlob(blob: Blob, fileName: string): Promise<ApkI
 
     if (p.startsWith('META-INF/') && /\.(RSA|DSA|EC|SF|MF)$/i.test(p)) {
       signatureFiles.push(p);
-    }
-
-    if (/ic_launcher.*\.(png|webp)$/i.test(p)) {
-      if (!iconEntry || p.includes('xxhdpi') || p.includes('xxxhdpi')) {
-        iconEntry = entry;
-      }
     }
   }
 
@@ -144,16 +235,8 @@ export async function inspectApkBlob(blob: Blob, fileName: string): Promise<ApkI
     }
   }
 
-  let iconDataUrl: string | null = null;
-  if (iconEntry) {
-    const iconBlob = await iconEntry.async('blob');
-    iconDataUrl = await new Promise<string | null>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(iconBlob);
-    });
-  }
+  const iconEntry = pickBestIconEntry(zip);
+  const iconDataUrl = iconEntry ? await blobToDataUrl(await iconEntry.async('blob')) : null;
 
   return {
     fileName,

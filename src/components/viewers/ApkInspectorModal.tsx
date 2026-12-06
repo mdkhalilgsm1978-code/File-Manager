@@ -9,12 +9,14 @@ interface ApkInspectorModalProps {
   entry: FileEntry;
   onClose: () => void;
   onDownload: (entry: FileEntry) => void;
+  onInstall?: (entry: FileEntry) => void;
 }
 
 export const ApkInspectorModal: React.FC<ApkInspectorModalProps> = ({
   entry,
   onClose,
   onDownload,
+  onInstall,
 }) => {
   const [info, setInfo] = useState<ApkInspectionResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -213,10 +215,18 @@ export const ApkInspectorModal: React.FC<ApkInspectorModalProps> = ({
         <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1117]">
           <button
             onClick={() => onDownload(entry)}
-            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors"
+            className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors"
           >
             Export APK File
           </button>
+          {onInstall && (
+            <button
+              onClick={() => onInstall(entry)}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+            >
+              Install App
+            </button>
+          )}
         </div>
       </div>
     </div>

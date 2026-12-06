@@ -124,8 +124,23 @@ export interface ProgressTask {
   label: string;
   current: number;
   total: number;
+  currentItem?: string;
+  minimized?: boolean;
   status: 'running' | 'done' | 'error';
   errorMessage?: string;
+}
+
+export interface InstalledAppItem {
+  packageName: string;
+  appLabel: string;
+  versionName: string;
+  versionCode: string;
+  sizeBytes: number;
+  installedAt: number;
+  iconDataUrl: string | null;
+  accentHex: string;
+  permissions: string[];
+  sourceApkId?: string;
 }
 
 export interface ZipEntryInfo {

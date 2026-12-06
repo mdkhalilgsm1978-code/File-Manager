@@ -5,6 +5,8 @@ import {
   Maximize2,
   Pause,
   Play,
+  RotateCw,
+  Sun,
   Volume2,
   VolumeX,
   X,
@@ -28,11 +30,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [srcUrl, setSrcUrl] = useState('');
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [brightness, setBrightness] = useState(1);
+  const [rotated, setRotated] = useState(false);
+  const [hudOverlay, setHudOverlay] = useState<{ kind: 'brightness' | 'volume'; pct: number } | null>(
+    null
+  );
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [rate, setRate] = useState(1);
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const dragStateRef = useRef<{
+    side: 'brightness' | 'volume';
+    startY: number;
+    startVal: number;
+    moved: boolean;
+  } | null>(null);
+  const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const current = videos[index];
 
@@ -56,6 +72,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [current?.id, current?.blobKey]);
 
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.volume = volume;
+      videoRef.current.muted = muted || volume === 0;
+    }
+  }, [volume, muted]);
+
+  const showHud = (kind: 'brightness' | 'volume', pct: number) => {
+    setHudOverlay({ kind, pct: Math.round(pct) });
+    if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = setTimeout(() => setHudOverlay(null), 900);
+  };
+
   const togglePlay = () => {
     const el = videoRef.current;
     if (!el) return;
@@ -74,6 +103,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (videoRef.current) videoRef.current.playbackRate = next;
   };
 
+  const toggleRotate = () => {
+    const next = !rotated;
+    setRotated(next);
+    const orientation = (screen as Screen & { orientation?: { lock?: (o: string) => Promise<void> } })
+      .orientation;
+    if (orientation?.lock) {
+      orientation.lock(next ? 'landscape' : 'portrait').catch(() => {});
+    }
+  };
+
   const toggleFullscreen = () => {
     const el = containerRef.current;
     if (!el) return;
@@ -84,16 +123,56 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   };
 
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const isLeft = e.clientX - rect.left < rect.width / 2;
+    dragStateRef.current = {
+      side: isLeft ? 'brightness' : 'volume',
+      startY: e.clientY,
+      startVal: isLeft ? brightness : volume,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state) return;
+    const dy = state.startY - e.clientY;
+    if (Math.abs(dy) > 8) state.moved = true;
+    if (!state.moved) return;
+
+    const delta = dy / 200;
+    if (state.side === 'brightness') {
+      const next = Math.min(1.5, Math.max(0.35, state.startVal + delta));
+      setBrightness(next);
+      showHud('brightness', ((next - 0.35) / 1.15) * 100);
+    } else {
+      const next = Math.min(1, Math.max(0, state.startVal + delta));
+      setVolume(next);
+      setMuted(next === 0);
+      showHud('volume', next * 100);
+    }
+  };
+
+  const handlePointerUp = () => {
+    const state = dragStateRef.current;
+    dragStateRef.current = null;
+    if (state && !state.moved) {
+      togglePlay();
+    }
+  };
+
   if (!current) return null;
 
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-50 bg-black text-white flex flex-col"
+      className="fixed inset-0 z-50 bg-black text-white flex flex-col select-none"
       role="dialog"
       aria-label={`Video player: ${current.name}`}
     >
-      <div className="flex items-center justify-between gap-4 px-4 py-3 bg-gradient-to-b from-black/80 to-transparent">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-b from-black/85 to-transparent z-20">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={onClose}
@@ -109,16 +188,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={toggleRotate}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+              rotated ? 'bg-blue-600 text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+            aria-label="Rotate screen orientation"
+          >
+            <RotateCw className="w-4 h-4" />
+            <span className="hidden sm:inline">{rotated ? 'Portrait' : 'Rotate'}</span>
+          </button>
           <button
             onClick={cycleRate}
-            className="min-h-[40px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-mono-tabular transition-colors"
+            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-mono-tabular transition-colors"
           >
             {rate}x
           </button>
           <button
             onClick={toggleFullscreen}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10 transition-colors"
             aria-label="Toggle fullscreen"
           >
             <Maximize2 className="w-4 h-4" />
@@ -126,7 +215,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 flex items-center justify-center overflow-hidden px-4" onClick={togglePlay}>
+      {/* Video Gesture Viewport */}
+      <div
+        className="relative flex-1 flex items-center justify-center overflow-hidden px-4 touch-none"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+      >
         {srcUrl ? (
           <video
             ref={videoRef}
@@ -136,17 +231,87 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             onLoadedMetadata={(e) => {
               setDuration(e.currentTarget.duration || 0);
               e.currentTarget.playbackRate = rate;
+              e.currentTarget.volume = volume;
             }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onEnded={() => setPlaying(false)}
-            className="max-h-full max-w-full rounded-xl"
+            style={{
+              filter: `brightness(${brightness})`,
+              transform: rotated ? 'rotate(90deg) scale(0.88)' : 'none',
+            }}
+            className="max-h-full max-w-full rounded-xl transition-transform duration-300"
           />
         ) : (
           <p className="text-sm text-slate-400">Loading video...</p>
         )}
+
+        {/* Gesture HUD Pill */}
+        {hudOverlay && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-20">
+            <div className="px-4 py-2.5 rounded-2xl bg-black/75 backdrop-blur-md border border-white/15 flex items-center gap-2.5 shadow-xl">
+              {hudOverlay.kind === 'brightness' ? (
+                <Sun className="w-5 h-5 text-amber-300" />
+              ) : (
+                <Volume2 className="w-5 h-5 text-sky-300" />
+              )}
+              <div className="w-24 h-1.5 rounded-full bg-white/20 overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${
+                    hudOverlay.kind === 'brightness' ? 'bg-amber-400' : 'bg-sky-400'
+                  }`}
+                  style={{ width: `${hudOverlay.pct}%` }}
+                />
+              </div>
+              <span className="text-xs font-mono-tabular font-semibold w-9 text-right">
+                {hudOverlay.pct}%
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="px-4 py-4 bg-gradient-to-t from-black/90 to-transparent space-y-3">
+      {/* Bottom Controls + Brightness & Volume Bars */}
+      <div className="px-4 py-3.5 bg-gradient-to-t from-black/95 to-transparent space-y-3 z-20">
+        {/* Inline Quick Brightness & Volume Sliders */}
+        <div className="grid grid-cols-2 gap-4 px-1">
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <Sun className="w-4 h-4 text-amber-300 shrink-0" />
+            <input
+              type="range"
+              min={0.35}
+              max={1.5}
+              step={0.05}
+              value={brightness}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                setBrightness(v);
+                showHud('brightness', ((v - 0.35) / 1.15) * 100);
+              }}
+              className="flex-1 accent-amber-400 h-1 cursor-pointer"
+              aria-label="Video brightness"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <Volume2 className="w-4 h-4 text-sky-300 shrink-0" />
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={volume}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                setVolume(v);
+                setMuted(v === 0);
+                showHud('volume', v * 100);
+              }}
+              className="flex-1 accent-sky-400 h-1 cursor-pointer"
+              aria-label="Video volume"
+            />
+          </label>
+        </div>
+
+        {/* Seek Bar */}
         <div className="flex items-center gap-3">
           <span className="text-xs font-mono-tabular w-11 text-right">{formatDuration(currentTime)}</span>
           <input
@@ -172,7 +337,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
             aria-label={muted ? 'Unmute' : 'Mute'}
           >
-            {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+            {muted || volume === 0 ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
           </button>
 
           <div className="flex items-center gap-4">

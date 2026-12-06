@@ -96,7 +96,7 @@ export async function createSampleZipBlob(): Promise<Blob> {
   const zip = new JSZip();
   zip.file(
     'README.txt',
-    'Folio Backup Bundle\nIncludes field notes, configuration manifest, and release checklist.\n'
+    'Folio Backup Bundle\nIncludes field notes, configuration manifest, preview card, and PDF guide.\nClick any file inside this archive to preview it before extracting.'
   );
   zip.file(
     'config/storage_profile.json',
@@ -114,6 +114,16 @@ export async function createSampleZipBlob(): Promise<Blob> {
   zip.file(
     'notes/travel_itinerary.md',
     '# Field Packing List\n\n- 35mm Prime Lens\n- 64GB UHS-II SD Card\n- USB-C Card Reader\n- Weatherproof Pouch\n'
+  );
+  const cardPng = await createLauncherIconPng('KIT', '#0F766E');
+  zip.file('media/kit_badge.png', cardPng);
+  zip.file(
+    'docs/Archive_Manifest.pdf',
+    createSamplePdfBlob('Archive Manifest Summary', [
+      'Bundle: Field_Kit_Backup.zip',
+      'Preview Mode: Direct In-Memory Extraction',
+      'Supports pinch-to-zoom PDF viewing and image previews without unpacking.',
+    ])
   );
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }

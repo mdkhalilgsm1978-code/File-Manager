@@ -31,6 +31,62 @@
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
+@keyframes eq-bounce {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes disc-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.animate-eq-1 {
+  animation: eq-bounce 0.72s ease-in-out infinite;
+  transform-origin: bottom;
+}
+.animate-eq-2 {
+  animation: eq-bounce 0.56s ease-in-out 0.14s infinite;
+  transform-origin: bottom;
+}
+.animate-eq-3 {
+  animation: eq-bounce 0.82s ease-in-out 0.08s infinite;
+  transform-origin: bottom;
+}
+.animate-eq-4 {
+  animation: eq-bounce 0.64s ease-in-out 0.24s infinite;
+  transform-origin: bottom;
+}
+.animate-eq-5 {
+  animation: eq-bounce 0.76s ease-in-out 0.18s infinite;
+  transform-origin: bottom;
+}
+
+.animate-disc-spin {
+  animation: disc-spin 16s linear infinite;
+}
+
+.animate-shimmer {
+  animation: progress-shimmer 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

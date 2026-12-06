@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   Bookmark,
   Clock,
   Folder,
+  Loader2,
+  Maximize2,
+  Minimize2,
   Moon,
   Pin,
   Settings as SettingsIcon,
@@ -14,6 +18,7 @@ import {
   AppSettings,
   CloudAccount,
   FileEntry,
+  InstalledAppItem,
   NavTab,
   ProgressTask,
   RecentBatch,
@@ -43,6 +48,7 @@ import {
   getCategoryStats,
   getCloudAccounts,
   getEntriesForTag,
+  getInstalledApps,
   getRecentTimelineBatches,
   getSettings,
   getSmartCategoryEntries,
@@ -53,6 +59,7 @@ import {
   getTagLinks,
   getTags,
   importFiles,
+  installApkEntry,
   listDirectory,
   markAccessed,
   moveEntries,
@@ -67,6 +74,7 @@ import {
   searchEntries,
   setFavoritesBulk,
   toggleFavorite,
+  uninstallInstalledApp,
 } from './services/storageDb';
 import { shareFileBlob, triggerBlobDownload } from './services/localMountService';
 import { isTextEditable, sortEntries } from './utils/formatters';
@@ -141,12 +149,15 @@ export default function App() {
   const [selectedTag, setSelectedTag] = useState<TagItem | null>(null);
   const [selectedTagEntries, setSelectedTagEntries] = useState<FileEntry[]>([]);
   const [cloudAccounts, setCloudAccounts] = useState<CloudAccount[]>([]);
+  const [installedApps, setInstalledApps] = useState<InstalledAppItem[]>([]);
+  const [apkTab, setApkTab] = useState<'not_installed' | 'installed'>('not_installed');
   const [tagPromptIds, setTagPromptIds] = useState<string[] | null>(null);
 
   // Viewers & Modals
   const [imageViewer, setImageViewer] = useState<{ list: FileEntry[]; initialId: string } | null>(null);
   const [videoViewer, setVideoViewer] = useState<{ list: FileEntry[]; initialId: string } | null>(null);
   const [audioPlayer, setAudioPlayer] = useState<{ list: FileEntry[]; currentId: string } | null>(null);
+  const [audioOpenFullKey, setAudioOpenFullKey] = useState(0);
   const [docViewer, setDocViewer] = useState<FileEntry | null>(null);
   const [zipViewer, setZipViewer] = useState<FileEntry | null>(null);
   const [apkViewer, setApkViewer] = useState<FileEntry | null>(null);
@@ -189,7 +200,7 @@ export default function App() {
   const refreshSummaries = useCallback(
     async (cfg: AppSettings) => {
       const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
-      const [bd, stats, favs, srcList, recents, tagList, links, clouds] = await Promise.all([
+      const [bd, stats, favs, srcList, recents, tagList, links, clouds, apps] = await Promise.all([
         getStorageBreakdown(),
         getCategoryStats(cfg.showHidden, thresholdBytes),
         getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
@@ -198,6 +209,7 @@ export default function App() {
         getTags(),
         getTagLinks(),
         getCloudAccounts(),
+        getInstalledApps(),
       ]);
       setBreakdown(bd);
       setCategoryStats(stats);
@@ -207,6 +219,7 @@ export default function App() {
       setTags(tagList);
       setTagLinks(links);
       setCloudAccounts(clouds);
+      setInstalledApps(apps);
       if (selectedTag) {
         const tagged = await getEntriesForTag(selectedTag.id);
         setSelectedTagEntries(tagged);
@@ -300,13 +313,21 @@ export default function App() {
 
   const runProgressTask = async (
     label: string,
-    work: (onProgress: (current: number, total: number) => void) => Promise<void>
+    work: (onProgress: (current: number, total: number, currentItem?: string) => void) => Promise<void>
   ): Promise<boolean> => {
     const id = `task_${Date.now()}`;
-    setTask({ id, label, current: 0, total: 1, status: 'running' });
+    setTask({ id, label, current: 0, total: 1, status: 'running', minimized: false });
     try {
-      await work((current, total) => {
-        setTask({ id, label, current, total: Math.max(1, total), status: 'running' });
+      await work((current, total, currentItem) => {
+        setTask((prev) => ({
+          id,
+          label,
+          current,
+          total: Math.max(1, total),
+          currentItem,
+          minimized: prev?.id === id ? prev.minimized : false,
+          status: 'running',
+        }));
       });
       setTask(null);
       await refreshAll();
@@ -335,8 +356,10 @@ export default function App() {
       return;
     }
 
-    await markAccessed(entry.id);
-    refreshSummaries(settings);
+    if (!entry.id.startsWith('zip_preview_')) {
+      await markAccessed(entry.id);
+      refreshSummaries(settings);
+    }
 
     const pool = contextList || sortedEntries;
 
@@ -358,6 +381,7 @@ export default function App() {
         list: tracks.some((t) => t.id === entry.id) ? tracks : [entry],
         currentId: entry.id,
       });
+      setAudioOpenFullKey((k) => k + 1);
     } else if (entry.kind === 'apk') {
       setApkViewer(entry);
     } else if (entry.kind === 'archive') {
@@ -790,6 +814,17 @@ export default function App() {
               mode={browseMode}
               activeCategory={activeCategory}
               activeCategoryFolder={activeCategoryFolder}
+              apkTab={apkTab}
+              installedApps={installedApps}
+              onChangeApkTab={setApkTab}
+              onLaunchInstalledApp={(app) => {
+                notify(`${app.appLabel} (v${app.versionName}) · ${app.packageName}`);
+              }}
+              onUninstallInstalledApp={async (app) => {
+                const updated = await uninstallInstalledApp(app.packageName);
+                setInstalledApps(updated);
+                notify(`Uninstalled "${app.appLabel}".`);
+              }}
               volume={volume}
               breadcrumbs={breadcrumbs}
               entries={sortedEntries}
@@ -970,6 +1005,20 @@ export default function App() {
       )}
 
       {/* Media Viewers & Inspectors */}
+      {zipViewer && (
+        <ZipViewerModal
+          entry={zipViewer}
+          onClose={() => setZipViewer(null)}
+          onExtract={(entry, selectedPaths) => {
+            setZipViewer(null);
+            setDestState({ kind: 'extract', entry, selectedPaths });
+          }}
+          onPreviewEntry={(virtualEntry) => {
+            handleOpenEntry(virtualEntry, [virtualEntry]);
+          }}
+        />
+      )}
+
       {imageViewer && (
         <ImageViewerModal
           images={imageViewer.list}
@@ -1006,6 +1055,7 @@ export default function App() {
         <AudioPlayerBar
           playlist={audioPlayer.list}
           currentId={audioPlayer.currentId}
+          openFullKey={audioOpenFullKey}
           onSelectTrack={(id) => setAudioPlayer((p) => (p ? { ...p, currentId: id } : null))}
           onClose={() => setAudioPlayer(null)}
         />
@@ -1019,22 +1069,17 @@ export default function App() {
         />
       )}
 
-      {zipViewer && (
-        <ZipViewerModal
-          entry={zipViewer}
-          onClose={() => setZipViewer(null)}
-          onExtract={(entry, selectedPaths) => {
-            setZipViewer(null);
-            setDestState({ kind: 'extract', entry, selectedPaths });
-          }}
-        />
-      )}
-
       {apkViewer && (
         <ApkInspectorModal
           entry={apkViewer}
           onClose={() => setApkViewer(null)}
           onDownload={handleShareOrDownload}
+          onInstall={async (entry) => {
+            const updated = await installApkEntry(entry);
+            setInstalledApps(updated);
+            setApkViewer(null);
+            notify(`Installed "${entry.name.replace(/\.apk$/i, '')}".`);
+          }}
         />
       )}
 
@@ -1167,23 +1212,76 @@ export default function App() {
         />
       )}
 
-      {/* Background Progress Banner */}
-      {task && (
-        <div className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-80 z-50 p-4 rounded-2xl bg-white dark:bg-[#1C1C22] border border-slate-200 dark:border-[#2E2E36] shadow-xl space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-800 dark:text-slate-100">
-            <span className="truncate">{task.label}</span>
-            <span className="font-mono-tabular">
-              {Math.round((task.current / task.total) * 100)}%
-            </span>
-          </div>
-          <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full bg-blue-600 transition-all duration-150"
-              style={{ width: `${Math.round((task.current / task.total) * 100)}%` }}
-            />
-          </div>
-        </div>
-      )}
+      {/* Non-blocking Animated Background Operation Banner */}
+      <AnimatePresence>
+        {task && (
+          <motion.div
+            key={task.id}
+            initial={{ opacity: 0, y: 20, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+            className={`fixed bottom-20 md:bottom-6 z-50 ${
+              task.minimized
+                ? 'right-4 md:right-6 w-auto'
+                : 'left-4 right-4 md:left-auto md:right-6 md:w-88'
+            }`}
+          >
+            {task.minimized ? (
+              <button
+                onClick={() => setTask((t) => (t ? { ...t, minimized: false } : null))}
+                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-full bg-slate-900/95 dark:bg-[#1C1C22]/95 text-white border border-white/15 shadow-2xl backdrop-blur-md text-xs font-medium"
+              >
+                <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
+                <span className="font-mono-tabular">
+                  {task.current}/{task.total} · {Math.round((task.current / task.total) * 100)}%
+                </span>
+                <Maximize2 className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+            ) : (
+              <div className="p-4 rounded-2xl bg-white/95 dark:bg-[#1C1C22]/95 backdrop-blur-md border border-slate-200 dark:border-[#2E2E36] shadow-2xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {task.label}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                        {task.currentItem
+                          ? `${task.currentItem} (${task.current}/${task.total})`
+                          : `${task.current} of ${task.total} items · Running in background`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-mono-tabular font-semibold text-blue-600 dark:text-blue-400">
+                      {Math.round((task.current / task.total) * 100)}%
+                    </span>
+                    <button
+                      onClick={() => setTask((t) => (t ? { ...t, minimized: true } : null))}
+                      className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+                      aria-label="Minimize background task"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden relative">
+                  <div
+                    className="h-full bg-gradient-to-r from-blue-500 to-teal-400 transition-all duration-200 rounded-full relative overflow-hidden"
+                    style={{ width: `${Math.max(4, Math.round((task.current / task.total) * 100))}%` }}
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-shimmer" />
+                  </div>
+                </div>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Toast Notification */}
       {toast && (

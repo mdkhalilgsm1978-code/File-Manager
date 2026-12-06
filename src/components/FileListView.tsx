@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { FileEntry, ViewMode } from '../types/files';
 import { getBlob } from '../services/storageDb';
+import { extractApkIconDataUrl } from '../services/archiveService';
 import { FileIcon } from './FileIcon';
 import { formatBytes, formatDate } from '../utils/formatters';
 
@@ -63,6 +64,10 @@ const ThumbnailLoader: React.FC<{ entry: FileEntry; size?: 'sm' | 'md' | 'lg' }>
         if (!active || !blob) return;
         objUrl = URL.createObjectURL(blob);
         setThumbUrl(objUrl);
+      });
+    } else if (entry.kind === 'apk' && entry.blobKey) {
+      extractApkIconDataUrl(entry.blobKey, getBlob).then((url) => {
+        if (active && url) setThumbUrl(url);
       });
     } else if (entry.kind === 'video' && entry.blobKey) {
       const cached = videoThumbCache.get(entry.blobKey);

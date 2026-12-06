@@ -16,6 +16,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -474,6 +480,23 @@ class MainActivity : FragmentActivity() {
                                     onSearchChange = viewModel::onSearchQueryChange,
                                     onSelectVolume = viewModel::selectVolume,
                                     onSelectCategoryFolder = viewModel::openCategoryFolder,
+                                    onSelectApkTab = viewModel::setApkTab,
+                                    onLaunchInstalledApp = { app ->
+                                        if (!viewModel.repo.launchInstalledApp(app.packageName)) {
+                                            viewModel.showMessage("No launchable activity for ${app.appName}.")
+                                        }
+                                    },
+                                    onAppInfoInstalledApp = { app ->
+                                        viewModel.repo.openAppInfo(app.packageName)
+                                    },
+                                    onShareInstalledApk = { app ->
+                                        if (app.apkPath.isNotBlank()) {
+                                            viewModel.repo.shareFile(File(app.apkPath), "application/vnd.android.package-archive")
+                                        }
+                                    },
+                                    onUninstallInstalledApp = { app ->
+                                        viewModel.repo.uninstallPackage(app.packageName)
+                                    },
                                     onNavigateUp = {
                                         if (!viewModel.navigateUp()) viewModel.selectTab(BottomNavTab.HOME)
                                     },
@@ -558,25 +581,113 @@ class MainActivity : FragmentActivity() {
                                 )
                             }
                         }
-                    }
-                }
 
-                val prog = state.progress
-                if (prog is OperationProgress.Running) {
-                    AlertDialog(
-                        onDismissRequest = {},
-                        title = { Text("Working...") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(prog.currentFile, style = MaterialTheme.typography.bodySmall)
-                                LinearProgressIndicator(
-                                    progress = { prog.processed.toFloat() / prog.total.coerceAtLeast(1) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                        val prog = state.progress
+                        AnimatedVisibility(
+                            visible = prog is OperationProgress.Running,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            if (prog is OperationProgress.Running) {
+                                val fraction = (prog.processed.toFloat() / prog.total.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                if (state.progressMinimized) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.clickable { viewModel.toggleProgressMinimized() }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                            Text(
+                                                text = "${state.operationLabel} · ${prog.processed}/${prog.total}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Icon(
+                                                Icons.Outlined.OpenInFull,
+                                                contentDescription = "Expand",
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        shadowElevation = 8.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = state.operationLabel,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = prog.currentFile,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${prog.processed}/${prog.total}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                IconButton(
+                                                    onClick = viewModel::toggleProgressMinimized,
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.Minimize,
+                                                        contentDescription = "Minimize",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { fraction },
+                                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        },
-                        confirmButton = {}
-                    )
+                        }
+                    }
                 }
 
                 pendingCopyOrMove?.let { (isMove, paths) ->
@@ -613,6 +724,9 @@ class MainActivity : FragmentActivity() {
                         },
                         onExtractZip = { item ->
                             viewModel.extractZip(item, state.currentPath)
+                        },
+                        onPreviewZipEntry = { zipItem, entryPath ->
+                            viewModel.previewZipEntry(zipItem, entryPath)
                         },
                         onInstallApk = { item ->
                             viewModel.repo.installApk(File(item.path))

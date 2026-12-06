@@ -40,9 +40,14 @@ import coil.compose.AsyncImage
 import com.folio.files.data.db.TagEntity
 import com.folio.files.data.preferences.SortField
 import com.folio.files.data.preferences.ViewMode
+import com.folio.files.data.repository.ApkSectionTab
 import com.folio.files.data.repository.DeviceFileItem
+import com.folio.files.data.repository.InstalledAppItem
+import com.folio.files.data.repository.SmartCategory
 import com.folio.files.ui.FileManagerUiState
+import com.folio.files.ui.components.InstalledAppIconImage
 import com.folio.files.ui.components.PremiumFileIcon
+import com.folio.files.ui.components.SquircleIconTile
 import com.folio.files.ui.components.VideoThumbnailImage
 import com.folio.files.ui.formatBytes
 import com.folio.files.ui.formatTimestamp
@@ -58,6 +63,11 @@ fun BrowseScreen(
     onSearchChange: (String) -> Unit,
     onSelectVolume: (Int) -> Unit,
     onSelectCategoryFolder: (String?) -> Unit,
+    onSelectApkTab: (ApkSectionTab) -> Unit,
+    onLaunchInstalledApp: (InstalledAppItem) -> Unit,
+    onAppInfoInstalledApp: (InstalledAppItem) -> Unit,
+    onShareInstalledApk: (InstalledAppItem) -> Unit,
+    onUninstallInstalledApp: (InstalledAppItem) -> Unit,
     onNavigateUp: () -> Unit,
     onRefresh: () -> Unit,
     onToggleViewMode: () -> Unit,
@@ -154,6 +164,62 @@ fun BrowseScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            if (state.activeCategory == SmartCategory.APK) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val notInstalledSelected = state.apkTab == ApkSectionTab.NOT_INSTALLED
+                    val installedSelected = state.apkTab == ApkSectionTab.INSTALLED
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectApkTab(ApkSectionTab.NOT_INSTALLED) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (notInstalledSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (notInstalledSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Not Installed (.apk)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (notInstalledSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectApkTab(ApkSectionTab.INSTALLED) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (installedSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (installedSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Installed (${state.installedApps.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (installedSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -457,7 +523,53 @@ fun BrowseScreen(
             }
         }
 
-        if (state.isLoading && state.entries.isEmpty()) {
+        if (state.activeCategory == SmartCategory.APK && state.apkTab == ApkSectionTab.INSTALLED) {
+            val filteredApps = remember(state.installedApps, state.searchQuery) {
+                val q = state.searchQuery.trim().lowercase()
+                if (q.isEmpty()) state.installedApps
+                else state.installedApps.filter {
+                    it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+                }
+            }
+            if (state.loadingInstalledApps && state.installedApps.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (filteredApps.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(36.dp))
+                            Text("No installed apps matched", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredApps, key = { it.packageName }) { app ->
+                        InstalledAppRow(
+                            app = app,
+                            onOpen = { onLaunchInstalledApp(app) },
+                            onAppInfo = { onAppInfoInstalledApp(app) },
+                            onShareApk = { onShareInstalledApk(app) },
+                            onUninstall = { onUninstallInstalledApp(app) }
+                        )
+                    }
+                }
+            }
+        } else if (state.isLoading && state.entries.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -1190,4 +1302,98 @@ private fun NotePromptDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun InstalledAppRow(
+    app: InstalledAppItem,
+    onOpen: () -> Unit,
+    onAppInfo: () -> Unit,
+    onShareApk: () -> Unit,
+    onUninstall: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpen)
+    ) {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = {
+                InstalledAppIconImage(
+                    packageName = app.packageName,
+                    contentDescription = app.appName,
+                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
+                ) {
+                    SquircleIconTile(
+                        icon = Icons.Outlined.Android,
+                        tint = Color(0xFF16A34A),
+                        size = 46.dp,
+                        iconSize = 26.dp
+                    )
+                }
+            },
+            headlineContent = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = app.appName,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "v${app.versionName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
+            },
+            supportingContent = {
+                Text(
+                    text = "${app.packageName} · ${formatBytes(app.sizeBytes)}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            trailingContent = {
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(
+                            Icons.Outlined.MoreVert,
+                            contentDescription = "App actions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Open App") }, onClick = { menuOpen = false; onOpen() })
+                        DropdownMenuItem(text = { Text("App Info") }, onClick = { menuOpen = false; onAppInfo() })
+                        if (app.apkPath.isNotBlank()) {
+                            DropdownMenuItem(text = { Text("Share APK") }, onClick = { menuOpen = false; onShareApk() })
+                        }
+                        if (!app.isSystemApp) {
+                            DropdownMenuItem(text = { Text("Uninstall") }, onClick = { menuOpen = false; onUninstall() })
+                        }
+                    }
+                }
+            }
+        )
+    }
 }

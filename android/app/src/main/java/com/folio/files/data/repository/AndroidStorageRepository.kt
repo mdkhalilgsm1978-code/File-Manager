@@ -3,6 +3,8 @@ package com.folio.files.data.repository
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -11,6 +13,7 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.folio.files.data.db.FileMetadataDao
@@ -84,6 +87,21 @@ sealed interface OperationProgress {
 enum class SmartCategory {
     IMAGES, VIDEOS, AUDIO, DOCUMENTS, DOWNLOADS, APK, ARCHIVES, RECENT, LARGE, FAVORITES
 }
+
+enum class ApkSectionTab {
+    NOT_INSTALLED, INSTALLED
+}
+
+data class InstalledAppItem(
+    val packageName: String,
+    val appName: String,
+    val versionName: String,
+    val versionCode: Long,
+    val apkPath: String,
+    val sizeBytes: Long,
+    val installedAt: Long,
+    val isSystemApp: Boolean
+)
 
 data class SourceShortcut(
     val id: String,
@@ -537,6 +555,39 @@ class AndroidStorageRepository(
         return candidate
     }
 
+    fun moveToTrashWithProgress(files: List<File>): Flow<OperationProgress> = flow {
+        try {
+            val validFiles = files.filter { it.exists() }
+            val total = validFiles.size.coerceAtLeast(1)
+            val scanTargets = mutableListOf<String>()
+            validFiles.forEachIndexed { index, src ->
+                emit(OperationProgress.Running(index, total, src.name))
+                val dest = File(trashDir, "${UUID.randomUUID()}_${src.name}")
+                val size = recursiveSize(src)
+                scanTargets += collectScannablePaths(src)
+                val moved = src.renameTo(dest)
+                if (!moved) {
+                    if (src.isDirectory) src.copyRecursively(dest, overwrite = true)
+                    else src.copyTo(dest, overwrite = true)
+                    if (!dest.exists()) error("Failed to copy ${src.name} to Recycle Bin.")
+                    src.deleteRecursively()
+                }
+                dao.insertTrash(
+                    TrashEntryEntity(
+                        trashPath = dest.absolutePath,
+                        originalPath = src.absolutePath,
+                        name = src.name,
+                        sizeBytes = size
+                    )
+                )
+            }
+            scanMediaPaths(scanTargets)
+            emit(OperationProgress.Completed)
+        } catch (t: Throwable) {
+            emit(OperationProgress.Failed(t.message ?: "Delete failed"))
+        }
+    }.flowOn(Dispatchers.IO)
+
     suspend fun moveToTrash(files: List<File>): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val scanTargets = mutableListOf<String>()
@@ -763,6 +814,85 @@ class AndroidStorageRepository(
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    suspend fun queryInstalledApps(): List<InstalledAppItem> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(launchIntent, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launchIntent, 0)
+        }
+        val seenPackages = HashSet<String>()
+        val list = mutableListOf<InstalledAppItem>()
+        for (ri in resolved) {
+            val appInfo = ri.activityInfo?.applicationInfo ?: continue
+            val pkgName = appInfo.packageName ?: continue
+            if (!seenPackages.add(pkgName)) continue
+
+            val pkgInfo = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkgName, PackageManager.PackageInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkgName, 0)
+                }
+            }.getOrNull()
+
+            val vCode = if (pkgInfo != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode
+                else {
+                    @Suppress("DEPRECATION")
+                    pkgInfo.versionCode.toLong()
+                }
+            } else 0L
+
+            val srcPath = appInfo.publicSourceDir ?: appInfo.sourceDir ?: ""
+            val apkSize = if (srcPath.isNotEmpty()) File(srcPath).takeIf { it.exists() }?.length() ?: 0L else 0L
+            val label = ri.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() }
+                ?: appInfo.loadLabel(pm)?.toString()
+                ?: pkgName
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
+            list += InstalledAppItem(
+                packageName = pkgName,
+                appName = label,
+                versionName = pkgInfo?.versionName ?: "1.0",
+                versionCode = vCode,
+                apkPath = srcPath,
+                sizeBytes = apkSize,
+                installedAt = pkgInfo?.lastUpdateTime ?: pkgInfo?.firstInstallTime ?: 0L,
+                isSystemApp = isSystem
+            )
+        }
+        list.sortedWith(compareBy<InstalledAppItem> { it.isSystemApp }.thenBy { it.appName.lowercase() })
+    }
+
+    fun launchInstalledApp(packageName: String): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return true
+    }
+
+    fun openAppInfo(packageName: String) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun uninstallPackage(packageName: String) {
+        @Suppress("DEPRECATION")
+        val intent = Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }

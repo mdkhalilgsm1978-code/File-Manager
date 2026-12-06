@@ -3,6 +3,7 @@ import {
   AppSettings,
   CloudAccount,
   FileEntry,
+  InstalledAppItem,
   RecentBatch,
   SmartCategoryId,
   SourceShortcut,
@@ -15,6 +16,11 @@ import {
   getExtension,
   inferMimeType,
 } from '../utils/formatters';
+import {
+  createGeneratedAppIconDataUrl,
+  getTempPreviewBlob,
+  inspectApkBlob,
+} from './archiveService';
 import {
   createSampleApkBlob,
   createSamplePdfBlob,
@@ -135,6 +141,8 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
 }
 
 export async function getBlob(blobKey: string): Promise<Blob | null> {
+  const temp = getTempPreviewBlob(blobKey);
+  if (temp) return temp;
   const db = await openDb();
   const record = await txPromise<{ key: string; blob: Blob } | undefined>(
     db,
@@ -412,6 +420,22 @@ export async function ensureSeeded(): Promise<void> {
   });
   addFile('FolioNotes_v2.4.1.apk', 'dir_downloads', 'internal', '/Internal Storage/Downloads', apkBlob, {
     offsetMs: hour * 10,
+  });
+
+  const scannerApkBlob = await createSampleApkBlob({
+    packageName: 'com.folio.docscanner',
+    appLabel: 'Folio PDF Scanner',
+    versionName: '1.8.0',
+    versionCode: '180',
+    permissions: [
+      'android.permission.CAMERA',
+      'android.permission.READ_MEDIA_IMAGES',
+    ],
+    accentHex: '#0D9488',
+    iconGlyph: 'FP',
+  });
+  addFile('FolioScanner_v1.8.0.apk', 'dir_downloads', 'internal', '/Internal Storage/Downloads', scannerApkBlob, {
+    offsetMs: hour * 12,
   });
 
   const draftBlob = new Blob(['Temporary exported log from previous build check.\n'], { type: 'text/plain' });
@@ -1744,5 +1768,123 @@ export async function openSourceFolderById(sourceId: string): Promise<FileEntry 
   }
   return null;
 }
+
+const DEFAULT_INSTALLED_APPS: InstalledAppItem[] = [
+  {
+    packageName: 'com.folio.files',
+    appLabel: 'Folio Files',
+    versionName: '1.0.7',
+    versionCode: '8',
+    sizeBytes: 18_420_000,
+    installedAt: Date.now() - 14 * 24 * 3600 * 1000,
+    iconDataUrl: createGeneratedAppIconDataUrl('FF', '#2563EB'),
+    accentHex: '#2563EB',
+    permissions: [
+      'android.permission.MANAGE_EXTERNAL_STORAGE',
+      'android.permission.POST_NOTIFICATIONS',
+      'android.permission.USE_BIOMETRIC',
+    ],
+  },
+  {
+    packageName: 'com.folio.player',
+    appLabel: 'Folio Audio Studio',
+    versionName: '3.1.2',
+    versionCode: '312',
+    sizeBytes: 11_280_000,
+    installedAt: Date.now() - 9 * 24 * 3600 * 1000,
+    iconDataUrl: createGeneratedAppIconDataUrl('FA', '#0D9488'),
+    accentHex: '#0D9488',
+    permissions: [
+      'android.permission.READ_MEDIA_AUDIO',
+      'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+    ],
+  },
+  {
+    packageName: 'com.folio.vault',
+    appLabel: 'Folio Safe Locker',
+    versionName: '2.0.4',
+    versionCode: '204',
+    sizeBytes: 8_940_000,
+    installedAt: Date.now() - 4 * 24 * 3600 * 1000,
+    iconDataUrl: createGeneratedAppIconDataUrl('FS', '#7C3AED'),
+    accentHex: '#7C3AED',
+    permissions: [
+      'android.permission.USE_BIOMETRIC',
+      'android.permission.READ_MEDIA_IMAGES',
+    ],
+  },
+];
+
+export async function getInstalledApps(): Promise<InstalledAppItem[]> {
+  const db = await openDb();
+  const record = await txPromise<{ key: string; value: InstalledAppItem[] } | undefined>(
+    db,
+    [STORE_META],
+    'readonly',
+    (tx) => reqToPromise(tx.objectStore(STORE_META).get('installed_apps_v1'))
+  );
+  if (!record?.value) {
+    await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+      reqToPromise(tx.objectStore(STORE_META).put({ key: 'installed_apps_v1', value: DEFAULT_INSTALLED_APPS }))
+    );
+    return DEFAULT_INSTALLED_APPS;
+  }
+  return record.value;
+}
+
+export async function installApkEntry(entry: FileEntry): Promise<InstalledAppItem[]> {
+  const current = await getInstalledApps();
+  let appLabel = entry.name.replace(/\.apk$/i, '');
+  let packageName = `com.folio.pkg.${appLabel.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  let versionName = '1.0.0';
+  let versionCode = '100';
+  let iconDataUrl: string | null = createGeneratedAppIconDataUrl(appLabel.slice(0, 2) || 'AP', '#16A34A');
+  let permissions: string[] = [];
+
+  if (entry.blobKey) {
+    const blob = await getBlob(entry.blobKey);
+    if (blob) {
+      const info = await inspectApkBlob(blob, entry.name);
+      appLabel = info.appLabel || appLabel;
+      if (info.packageName !== 'Unknown package') packageName = info.packageName;
+      versionName = info.versionName;
+      versionCode = info.versionCode;
+      iconDataUrl = info.iconDataUrl || iconDataUrl;
+      permissions = info.permissions;
+    }
+  }
+
+  const nextItem: InstalledAppItem = {
+    packageName,
+    appLabel,
+    versionName,
+    versionCode,
+    sizeBytes: entry.size,
+    installedAt: Date.now(),
+    iconDataUrl,
+    accentHex: '#2563EB',
+    permissions,
+    sourceApkId: entry.id,
+  };
+
+  const filtered = current.filter((a) => a.packageName !== packageName);
+  const next = [nextItem, ...filtered];
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'installed_apps_v1', value: next }))
+  );
+  return next;
+}
+
+export async function uninstallInstalledApp(packageName: string): Promise<InstalledAppItem[]> {
+  const current = await getInstalledApps();
+  const next = current.filter((a) => a.packageName !== packageName);
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'installed_apps_v1', value: next }))
+  );
+  return next;
+}
+
 
 

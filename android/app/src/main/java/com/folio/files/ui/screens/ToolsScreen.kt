@@ -2,9 +2,12 @@ package com.folio.files.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,7 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -153,11 +158,17 @@ fun ToolsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(cards) { card ->
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+                    val scale by animateFloatAsState(targetValue = if (isPressed) 0.98f else 1f, label = "ToolCardPress")
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .graphicsLayer(scaleX = scale, scaleY = scale)
                             .clip(RoundedCornerShape(20.dp))
-                            .clickable { onNavigateSubScreen(card.screen) },
+                            .clickable(interactionSource = interactionSource, indication = null) {
+                                onNavigateSubScreen(card.screen)
+                            },
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -168,12 +179,24 @@ fun ToolsScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Surface(
-                                modifier = Modifier.size(46.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                color = card.iconTint.copy(alpha = 0.14f)
+                                modifier = Modifier.size(48.dp),
+                                shape = RoundedCornerShape(15.dp),
+                                color = Color.Transparent,
+                                shadowElevation = 2.dp,
+                                border = BorderStroke(1.dp, card.iconTint.copy(alpha = 0.25f))
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(card.icon, contentDescription = null, tint = card.iconTint, modifier = Modifier.size(23.dp))
+                                Box(
+                                    modifier = Modifier.background(
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                card.iconTint.copy(alpha = 0.22f),
+                                                card.iconTint.copy(alpha = 0.08f)
+                                            )
+                                        )
+                                    ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(card.icon, contentDescription = null, tint = card.iconTint, modifier = Modifier.size(24.dp))
                                 }
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

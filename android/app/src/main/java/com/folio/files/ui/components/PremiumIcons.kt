@@ -9,6 +9,7 @@ import android.util.Size as AndroidSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -27,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -34,8 +36,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.folio.files.data.archive.ZipAndApkEngine
 import com.folio.files.data.repository.DeviceFileItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,6 +55,87 @@ private object VideoThumbnailCache {
     fun get(path: String): Bitmap? = cache.get(path)
     fun put(path: String, bmp: Bitmap) {
         cache.put(path, bmp)
+    }
+}
+
+private object ApkIconCache {
+    private val cache = object : LruCache<String, Bitmap>(80) {}
+
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bmp: Bitmap) {
+        cache.put(key, bmp)
+    }
+}
+
+@Composable
+fun ApkThumbnailImage(
+    apkPath: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    fallback: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val cacheKey = "apk:$apkPath"
+    val cached = ApkIconCache.get(cacheKey)
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = apkPath) {
+        if (ApkIconCache.get(cacheKey) != null) {
+            value = ApkIconCache.get(cacheKey)
+            return@produceState
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            ZipAndApkEngine.extractApkIconBitmap(context, File(apkPath))?.also {
+                ApkIconCache.put(cacheKey, it)
+            }
+        }
+        value = loaded
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        fallback()
+    }
+}
+
+@Composable
+fun InstalledAppIconImage(
+    packageName: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    fallback: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val cacheKey = "pkg:$packageName"
+    val cached = ApkIconCache.get(cacheKey)
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key1 = packageName) {
+        if (ApkIconCache.get(cacheKey) != null) {
+            value = ApkIconCache.get(cacheKey)
+            return@produceState
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            ZipAndApkEngine.loadInstalledAppIconBitmap(context, packageName)?.also {
+                ApkIconCache.put(cacheKey, it)
+            }
+        }
+        value = loaded
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        fallback()
     }
 }
 
@@ -107,37 +192,50 @@ fun FolioAppBarIcon(size: Dp = 30.dp) {
     Canvas(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(9.dp))
     ) {
         val w = this.size.width
         val h = this.size.height
         drawRoundRect(
-            color = Color(0xFF2563EB),
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF60A5FA), Color(0xFF2563EB), Color(0xFF1D4ED8)),
+                start = Offset(0f, 0f),
+                end = Offset(w, h)
+            ),
             topLeft = Offset.Zero,
             size = Size(w, h),
-            cornerRadius = CornerRadius(w * 0.26f, w * 0.26f)
+            cornerRadius = CornerRadius(w * 0.28f, w * 0.28f)
+        )
+        // Top rim highlight for 3D bevel
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.White.copy(alpha = 0.45f), Color.Transparent)
+            ),
+            topLeft = Offset(w * 0.04f, h * 0.04f),
+            size = Size(w * 0.92f, h * 0.42f),
+            cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
         )
         // Outer white folder silhouette matching launcher icon
         val folder = Path().apply {
-            moveTo(w * 0.22f, h * 0.28f)
-            lineTo(w * 0.44f, h * 0.28f)
-            lineTo(w * 0.51f, h * 0.35f)
-            lineTo(w * 0.78f, h * 0.35f)
-            lineTo(w * 0.78f, h * 0.74f)
-            lineTo(w * 0.22f, h * 0.74f)
+            moveTo(w * 0.22f, h * 0.29f)
+            lineTo(w * 0.44f, h * 0.29f)
+            lineTo(w * 0.51f, h * 0.36f)
+            lineTo(w * 0.78f, h * 0.36f)
+            lineTo(w * 0.78f, h * 0.75f)
+            lineTo(w * 0.22f, h * 0.75f)
             close()
         }
         drawPath(folder, color = Color.White)
         // Inner blue accent lines
         drawRoundRect(
             color = Color(0xFF93C5FD),
-            topLeft = Offset(w * 0.31f, h * 0.44f),
+            topLeft = Offset(w * 0.31f, h * 0.45f),
             size = Size(w * 0.38f, h * 0.07f),
             cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
         )
         drawRoundRect(
             color = Color(0xFF3B82F6),
-            topLeft = Offset(w * 0.31f, h * 0.56f),
+            topLeft = Offset(w * 0.31f, h * 0.57f),
             size = Size(w * 0.28f, h * 0.07f),
             cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
         )
@@ -154,58 +252,92 @@ fun ManilaFolderIcon(
             val w = this.size.width
             val h = this.size.height
 
+            // Soft ground shadow
+            drawRoundRect(
+                color = Color(0x280F172A),
+                topLeft = Offset(w * 0.14f, h * 0.80f),
+                size = Size(w * 0.72f, h * 0.10f),
+                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
+            )
+
+            // Folder rear tab + body gradient
             val backPath = Path().apply {
                 moveTo(w * 0.12f, h * 0.16f)
                 lineTo(w * 0.39f, h * 0.16f)
                 lineTo(w * 0.48f, h * 0.25f)
                 lineTo(w * 0.88f, h * 0.25f)
-                lineTo(w * 0.88f, h * 0.86f)
-                lineTo(w * 0.12f, h * 0.86f)
+                lineTo(w * 0.88f, h * 0.85f)
+                lineTo(w * 0.12f, h * 0.85f)
                 close()
             }
-            drawPath(backPath, color = Color(0xFFC99254))
+            drawPath(
+                backPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFD9A05B), Color(0xFFB37835))
+                )
+            )
 
+            // Crisp tucked document sheets
             drawRoundRect(
                 color = Color(0xFFE2E8F0),
-                topLeft = Offset(w * 0.31f, h * 0.20f),
-                size = Size(w * 0.50f, h * 0.54f),
+                topLeft = Offset(w * 0.30f, h * 0.20f),
+                size = Size(w * 0.51f, h * 0.54f),
                 cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
             )
             drawRoundRect(
                 color = Color.White,
-                topLeft = Offset(w * 0.36f, h * 0.24f),
-                size = Size(w * 0.43f, h * 0.50f),
+                topLeft = Offset(w * 0.35f, h * 0.23f),
+                size = Size(w * 0.44f, h * 0.50f),
                 cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
             )
 
+            // 3D front flap with multi-stop warm gradient
             drawRoundRect(
-                color = Color(0xFFE5B278),
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFF3C68A), Color(0xFFE2A863), Color(0xFFC88B44))
+                ),
                 topLeft = Offset(w * 0.12f, h * 0.31f),
-                size = Size(w * 0.72f, h * 0.55f),
-                cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
+                size = Size(w * 0.74f, h * 0.54f),
+                cornerRadius = CornerRadius(w * 0.09f, w * 0.09f)
             )
+            // Specular top bevel line
             drawRoundRect(
-                color = Color(0xFFD19A5C),
-                topLeft = Offset(w * 0.12f, h * 0.78f),
-                size = Size(w * 0.72f, h * 0.08f),
+                color = Color.White.copy(alpha = 0.42f),
+                topLeft = Offset(w * 0.14f, h * 0.32f),
+                size = Size(w * 0.70f, h * 0.035f),
+                cornerRadius = CornerRadius(w * 0.02f, w * 0.02f)
+            )
+            // Bottom depth rim
+            drawRoundRect(
+                color = Color(0xFFAE7332),
+                topLeft = Offset(w * 0.12f, h * 0.79f),
+                size = Size(w * 0.74f, h * 0.06f),
                 cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
             )
 
             if (badge != FolderBadgeType.NONE) {
-                val bx = w * 0.06f
+                val bx = w * 0.05f
                 val by = h * 0.39f
                 val bSize = w * 0.44f
                 drawRoundRect(
-                    color = Color.White,
+                    color = Color(0x22000000),
+                    topLeft = Offset(bx, by + w * 0.02f),
+                    size = Size(bSize, bSize),
+                    cornerRadius = CornerRadius(bSize * 0.26f, bSize * 0.26f)
+                )
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White, Color(0xFFF1F5F9))
+                    ),
                     topLeft = Offset(bx, by),
                     size = Size(bSize, bSize),
-                    cornerRadius = CornerRadius(bSize * 0.24f, bSize * 0.24f)
+                    cornerRadius = CornerRadius(bSize * 0.26f, bSize * 0.26f)
                 )
                 drawRoundRect(
                     color = Color(0xFFE2E8F0),
                     topLeft = Offset(bx, by),
                     size = Size(bSize, bSize),
-                    cornerRadius = CornerRadius(bSize * 0.24f, bSize * 0.24f),
+                    cornerRadius = CornerRadius(bSize * 0.26f, bSize * 0.26f),
                     style = Stroke(width = w * 0.025f)
                 )
             }
@@ -244,7 +376,7 @@ fun ManilaFolderIcon(
                     badgeTint = Color(0xFF2563EB)
                 }
             }
-            val badgeOffsetX = size * 0.06f
+            val badgeOffsetX = size * 0.05f
             val badgeOffsetY = size * 0.39f
             val badgeBoxSize = size * 0.44f
             Box(
@@ -277,24 +409,30 @@ fun MainStorageDriveIcon(size: Dp = 52.dp) {
             lineTo(w * 0.14f, h * 0.72f)
             close()
         }
-        drawPath(body, color = Color(0xFFD1D5DB))
+        drawPath(
+            body,
+            brush = Brush.verticalGradient(colors = listOf(Color(0xFFF1F5F9), Color(0xFFCBD5E1)))
+        )
         val topHighlight = Path().apply {
-            moveTo(w * 0.22f, h * 0.16f)
-            lineTo(w * 0.78f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.65f)
-            lineTo(w * 0.16f, h * 0.65f)
+            moveTo(w * 0.23f, h * 0.17f)
+            lineTo(w * 0.77f, h * 0.17f)
+            lineTo(w * 0.83f, h * 0.62f)
+            lineTo(w * 0.17f, h * 0.62f)
             close()
         }
-        drawPath(topHighlight, color = Color(0xFFE2E8F0))
+        drawPath(
+            topHighlight,
+            brush = Brush.verticalGradient(colors = listOf(Color.White, Color(0xFFE2E8F0)))
+        )
         drawRoundRect(
-            color = Color(0xFF9CA3AF),
+            brush = Brush.verticalGradient(colors = listOf(Color(0xFF94A3B8), Color(0xFF64748B))),
             topLeft = Offset(w * 0.14f, h * 0.68f),
             size = Size(w * 0.72f, h * 0.16f),
             cornerRadius = CornerRadius(w * 0.05f, w * 0.05f)
         )
         drawCircle(
-            color = Color(0xFF4ADE80),
-            radius = w * 0.038f,
+            color = Color(0xFF22C55E),
+            radius = w * 0.042f,
             center = Offset(w * 0.24f, h * 0.76f)
         )
     }
@@ -313,17 +451,22 @@ fun SdCardDriveIcon(size: Dp = 52.dp) {
             lineTo(w * 0.22f, h * 0.32f)
             close()
         }
-        drawPath(card, color = Color(0xFF0F766E))
+        drawPath(
+            card,
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF14B8A6), Color(0xFF0F766E), Color(0xFF115E59))
+            )
+        )
         for (i in 0..3) {
             drawRoundRect(
-                color = Color(0xFFFBBF24),
+                brush = Brush.verticalGradient(colors = listOf(Color(0xFFFDE68A), Color(0xFFF59E0B))),
                 topLeft = Offset(w * (0.34f + i * 0.095f), h * 0.22f),
                 size = Size(w * 0.06f, h * 0.14f),
                 cornerRadius = CornerRadius(w * 0.015f, w * 0.015f)
             )
         }
         drawRoundRect(
-            color = Color(0x5914B8A6),
+            color = Color(0x55FFFFFF),
             topLeft = Offset(w * 0.30f, h * 0.54f),
             size = Size(w * 0.38f, h * 0.20f),
             cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
@@ -338,27 +481,27 @@ fun StorageAnalysisPieIcon(size: Dp = 52.dp) {
         val pad = w * 0.14f
         val d = w - pad * 2f
         drawCircle(
-            color = Color(0xFF64748B),
+            brush = Brush.linearGradient(colors = listOf(Color(0xFF60A5FA), Color(0xFF2563EB))),
             radius = d / 2f,
             center = Offset(w / 2f, w / 2f)
         )
         drawArc(
-            color = Color(0xFFCBD5E1),
+            brush = Brush.verticalGradient(colors = listOf(Color(0xFFFDE68A), Color(0xFFF59E0B))),
             startAngle = 180f,
-            sweepAngle = 90f,
+            sweepAngle = 95f,
             useCenter = true,
             topLeft = Offset(pad, pad),
             size = Size(d, d)
         )
         drawLine(
-            color = Color(0xFF475569),
+            color = Color.White.copy(alpha = 0.85f),
             start = Offset(w / 2f, w / 2f),
             end = Offset(w / 2f, pad),
             strokeWidth = w * 0.035f,
             cap = StrokeCap.Round
         )
         drawLine(
-            color = Color(0xFF475569),
+            color = Color.White.copy(alpha = 0.85f),
             start = Offset(w / 2f, w / 2f),
             end = Offset(pad, w / 2f),
             strokeWidth = w * 0.035f,
@@ -377,11 +520,21 @@ fun SquircleIconTile(
     Surface(
         modifier = Modifier.size(size),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 0.5.dp
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.22f)),
+        shadowElevation = 2.dp
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        tint.copy(alpha = 0.16f),
+                        MaterialTheme.colorScheme.surfaceContainerLowest
+                    )
+                )
+            ),
+            contentAlignment = Alignment.Center
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
@@ -410,11 +563,28 @@ fun PremiumFileIcon(item: DeviceFileItem, size: Dp = 44.dp) {
     }
 
     val ext = File(item.path).extension.lowercase()
+    if (ext == "apk") {
+        ApkThumbnailImage(
+            apkPath = item.path,
+            contentDescription = item.name,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(14.dp))
+        ) {
+            SquircleIconTile(
+                icon = Icons.Outlined.Android,
+                tint = Color(0xFF16A34A),
+                size = size,
+                iconSize = size * 0.56f
+            )
+        }
+        return
+    }
+
     val (icon, tint) = when {
         item.mimeType.startsWith("image/") -> Icons.Outlined.Image to Color(0xFF7E22CE)
         item.mimeType.startsWith("audio/") -> Icons.Outlined.MusicNote to Color(0xFF0D9488)
         item.mimeType.startsWith("video/") -> Icons.Outlined.Theaters to Color(0xFFDC2626)
-        ext == "apk" -> Icons.Outlined.Android to Color(0xFF84CC16)
         ext in setOf("zip", "rar", "7z", "tar", "gz") -> Icons.Outlined.FolderZip to Color(0xFFD97706)
         ext == "pdf" -> Icons.Outlined.PictureAsPdf to Color(0xFFDC2626)
         ext in setOf("csv", "xls", "xlsx") -> Icons.Outlined.TableChart to Color(0xFF059669)

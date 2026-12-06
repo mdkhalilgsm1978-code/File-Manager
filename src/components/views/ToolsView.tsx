@@ -989,24 +989,24 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       title: 'Cloud Drives',
       desc: 'Import cloud files or link Google Drive, OneDrive, Dropbox & WebDAV',
       metric: cloudAccounts.length > 0 ? `${cloudAccounts.length} linked` : 'Ready',
-      icon: <Cloud className="w-5 h-5" />,
-      tint: 'bg-sky-50 text-sky-600 dark:bg-sky-950/70 dark:text-sky-400',
+      icon: <Cloud className="w-5 h-5 text-white drop-shadow-sm" />,
+      tint: 'bg-gradient-to-br from-sky-400 to-blue-600 shadow-md shadow-sky-500/20',
     },
     {
       id: 'analyzer' as ToolScreen,
       title: 'Storage Analyzer',
       desc: 'Visual category breakdown, largest files, and cache cleanup',
       metric: breakdown ? formatBytes(breakdown.totalUsedBytes) : '--',
-      icon: <PieChart className="w-5 h-5" />,
-      tint: 'bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400',
+      icon: <PieChart className="w-5 h-5 text-white drop-shadow-sm" />,
+      tint: 'bg-gradient-to-br from-blue-500 to-indigo-700 shadow-md shadow-blue-500/20',
     },
     {
       id: 'secure' as ToolScreen,
       title: 'Secure Folder',
       desc: 'PIN & biometric protected private vault isolated from search',
       metric: settings.securePinHash ? 'Protected' : 'Not set up',
-      icon: <Lock className="w-5 h-5" />,
-      tint: 'bg-violet-50 text-violet-600 dark:bg-violet-950/70 dark:text-violet-400',
+      icon: <Lock className="w-5 h-5 text-white drop-shadow-sm" />,
+      tint: 'bg-gradient-to-br from-violet-500 to-purple-700 shadow-md shadow-violet-500/20',
     },
     {
       id: 'trash' as ToolScreen,
@@ -1016,24 +1016,24 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         breakdown?.categories.find((c) => c.id === 'trash')?.count !== undefined
           ? `${breakdown.categories.find((c) => c.id === 'trash')?.count} items`
           : '0 items',
-      icon: <Trash2 className="w-5 h-5" />,
-      tint: 'bg-rose-50 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400',
+      icon: <Trash2 className="w-5 h-5 text-white drop-shadow-sm" />,
+      tint: 'bg-gradient-to-br from-rose-500 to-red-600 shadow-md shadow-rose-500/20',
     },
     {
       id: 'favorites' as ToolScreen,
       title: 'Favorites & Bookmarks',
       desc: 'Quick access to starred folders and important documents',
       metric: `${favorites.length} items`,
-      icon: <Heart className="w-5 h-5" />,
-      tint: 'bg-amber-50 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400',
+      icon: <Heart className="w-5 h-5 text-white drop-shadow-sm" />,
+      tint: 'bg-gradient-to-br from-amber-400 to-orange-600 shadow-md shadow-amber-500/20',
     },
     {
       id: 'mounted' as ToolScreen,
       title: 'Mount Local Folder',
       desc: 'Browse a real local disk folder via File System Access API',
       metric: mountedRoot ? mountedRoot.name : 'Connect',
-      icon: <FolderOpen className="w-5 h-5" />,
-      tint: 'bg-teal-50 text-teal-600 dark:bg-teal-950/70 dark:text-teal-400',
+      icon: <FolderOpen className="w-5 h-5 text-white drop-shadow-sm" />,
+      tint: 'bg-gradient-to-br from-teal-400 to-emerald-600 shadow-md shadow-teal-500/20',
     },
   ];
 
@@ -1053,11 +1053,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           <button
             key={tool.id}
             onClick={() => onNavigateScreen(tool.id)}
-            className="p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-left transition-all flex flex-col justify-between gap-4"
+            className="group p-5 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:-translate-y-0.5 text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-4"
           >
             <div className="flex items-center justify-between w-full">
-              <div className={`w-11 h-11 rounded-2xl ${tool.tint} flex items-center justify-center`}>
-                {tool.icon}
+              <div className={`relative w-12 h-12 rounded-2xl ${tool.tint} flex items-center justify-center overflow-hidden group-hover:scale-105 transition-transform`}>
+                <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
+                <div className="relative z-10">{tool.icon}</div>
               </div>
               <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
                 {tool.metric}

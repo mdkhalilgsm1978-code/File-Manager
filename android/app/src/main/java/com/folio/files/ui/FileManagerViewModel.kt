@@ -65,6 +65,9 @@ data class FileManagerUiState(
     val currentPath: String = Environment.getExternalStorageDirectory().absolutePath,
     val activeCategory: SmartCategory? = null,
     val activeCategoryFolder: String? = null,
+    val apkTab: ApkSectionTab = ApkSectionTab.NOT_INSTALLED,
+    val installedApps: List<InstalledAppItem> = emptyList(),
+    val loadingInstalledApps: Boolean = false,
     val searchQuery: String = "",
     val entries: List<DeviceFileItem> = emptyList(),
     val isLoading: Boolean = false,
@@ -77,8 +80,11 @@ data class FileManagerUiState(
     val tagsSearchQuery: String = "",
     val selectedTag: TagEntity? = null,
     val progress: OperationProgress? = null,
+    val operationLabel: String = "Working...",
+    val progressMinimized: Boolean = false,
     val vaultUnlocked: Boolean = false,
     val activeViewer: ActiveViewer? = null,
+    val returnToZip: DeviceFileItem? = null,
     val snackbarMessage: String? = null,
     val availableUpdate: AppReleaseInfo? = null,
     val checkingUpdates: Boolean = false,
@@ -217,6 +223,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         refreshBreakdown()
         refreshSources()
         refreshRecents()
+        if (_uiState.value.activeCategory == SmartCategory.APK) {
+            refreshInstalledApps()
+        }
+    }
+
+    fun setApkTab(tab: ApkSectionTab) {
+        _uiState.update { it.copy(apkTab = tab, selectedPaths = emptySet()) }
+        if (tab == ApkSectionTab.INSTALLED && _uiState.value.installedApps.isEmpty()) {
+            refreshInstalledApps()
+        }
+    }
+
+    fun refreshInstalledApps() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingInstalledApps = true) }
+            val apps = repo.queryInstalledApps()
+            _uiState.update { it.copy(installedApps = apps, loadingInstalledApps = false) }
+        }
+    }
+
+    fun toggleProgressMinimized() {
+        _uiState.update { it.copy(progressMinimized = !it.progressMinimized) }
     }
 
     private fun refreshBreakdown() {
@@ -456,6 +484,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 activeCategory = category,
                 activeCategoryFolder = null,
+                apkTab = ApkSectionTab.NOT_INSTALLED,
                 searchQuery = "",
                 selectedPaths = emptySet(),
                 entries = emptyList(),
@@ -466,6 +495,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         loadBrowseItems()
+        if (category == SmartCategory.APK) {
+            refreshInstalledApps()
+        }
     }
 
     fun clearCategory() {
@@ -671,12 +703,49 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun previewZipEntry(zipItem: DeviceFileItem, entryPath: String) {
+        viewModelScope.launch {
+            ZipAndApkEngine.extractZipEntryToCache(
+                context = getApplication(),
+                zipFile = File(zipItem.path),
+                entryPath = entryPath
+            ).onSuccess { cachedFile ->
+                val ext = cachedFile.extension.lowercase()
+                val mime = android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                val virtualItem = DeviceFileItem(
+                    path = cachedFile.absolutePath,
+                    name = cachedFile.name,
+                    isDirectory = false,
+                    sizeBytes = cachedFile.length(),
+                    modifiedAt = cachedFile.lastModified(),
+                    mimeType = mime,
+                    isHidden = false
+                )
+                _uiState.update { it.copy(returnToZip = zipItem) }
+                openItem(virtualItem, listOf(virtualItem))
+            }.onFailure { err ->
+                showMessage(err.message ?: "Unable to preview archive entry.")
+            }
+        }
+    }
+
     fun showProperties(item: DeviceFileItem) {
         _uiState.update { it.copy(activeViewer = ActiveViewer.Properties(item)) }
     }
 
     fun closeViewer() {
-        _uiState.update { it.copy(activeViewer = null) }
+        val parentZip = _uiState.value.returnToZip
+        if (parentZip != null && _uiState.value.activeViewer !is ActiveViewer.ZipArchive) {
+            _uiState.update {
+                it.copy(
+                    activeViewer = ActiveViewer.ZipArchive(parentZip),
+                    returnToZip = null
+                )
+            }
+        } else {
+            _uiState.update { it.copy(activeViewer = null, returnToZip = null) }
+        }
     }
 
     fun createFolder(name: String) {
@@ -714,6 +783,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun copyItemsTo(paths: List<String>, destPath: String) {
         viewModelScope.launch {
+            _uiState.update { it.copy(operationLabel = "Copying ${paths.size} item(s)", progressMinimized = false) }
             repo.copyFilesWithProgress(paths.map(::File), File(destPath)).collect { prog ->
                 _uiState.update { it.copy(progress = if (prog is OperationProgress.Running) prog else null) }
                 if (prog is OperationProgress.Completed) {
@@ -729,6 +799,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun moveItemsTo(paths: List<String>, destPath: String) {
         viewModelScope.launch {
+            _uiState.update { it.copy(operationLabel = "Moving ${paths.size} item(s)", progressMinimized = false) }
             repo.moveFilesWithProgress(paths.map(::File), File(destPath)).collect { prog ->
                 _uiState.update { it.copy(progress = if (prog is OperationProgress.Running) prog else null) }
                 if (prog is OperationProgress.Completed) {
@@ -744,13 +815,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun deleteToTrash(paths: List<String>) {
         viewModelScope.launch {
-            repo.moveToTrash(paths.map(::File))
-                .onSuccess {
+            _uiState.update { it.copy(operationLabel = "Moving to Recycle Bin", progressMinimized = false) }
+            repo.moveToTrashWithProgress(paths.map(::File)).collect { prog ->
+                _uiState.update { it.copy(progress = if (prog is OperationProgress.Running) prog else null) }
+                if (prog is OperationProgress.Completed) {
                     clearSelection()
                     refreshAll()
                     showMessage("Moved ${paths.size} item(s) to Recycle Bin.")
+                } else if (prog is OperationProgress.Failed) {
+                    showMessage(prog.message)
                 }
-                .onFailure { showMessage(it.message ?: "Delete failed.") }
+            }
         }
     }
 
@@ -798,6 +873,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val finalName = if (archiveName.endsWith(".zip", true)) archiveName else "$archiveName.zip"
             val outZip = File(_uiState.value.currentPath, finalName)
+            _uiState.update { it.copy(operationLabel = "Creating $finalName", progressMinimized = false) }
             ZipAndApkEngine.createZip(paths.map(::File), outZip) { done, total ->
                 _uiState.update { it.copy(progress = OperationProgress.Running(done, total, finalName)) }
             }.onSuccess {
@@ -816,10 +892,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val folderName = File(item.path).nameWithoutExtension
             val destDir = File(destPath, folderName)
+            _uiState.update { it.copy(operationLabel = "Extracting ${item.name}", progressMinimized = false) }
             ZipAndApkEngine.extractZip(File(item.path), destDir) { entryName ->
                 _uiState.update { it.copy(progress = OperationProgress.Running(1, 2, entryName)) }
             }.onSuccess {
-                _uiState.update { it.copy(progress = null, activeViewer = null) }
+                _uiState.update { it.copy(progress = null, activeViewer = null, returnToZip = null) }
                 loadBrowseItems()
                 showMessage("Extracted to ${destDir.name}.")
             }.onFailure {

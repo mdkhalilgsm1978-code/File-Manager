@@ -42,7 +42,9 @@ data class BackgroundPlaybackState(
     val isPlaying: Boolean = false,
     val isVideoAsAudio: Boolean = false,
     val positionMs: Long = 0L,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF
 ) {
     val currentItem: DeviceFileItem?
         get() = playlist.getOrNull(currentIndex)
@@ -56,6 +58,8 @@ object BackgroundAudioManager {
     internal const val ACTION_STOP = "com.folio.files.media.STOP"
     internal const val ACTION_SEEK = "com.folio.files.media.SEEK"
     internal const val ACTION_SKIP_INDEX = "com.folio.files.media.SKIP_INDEX"
+    internal const val ACTION_TOGGLE_SHUFFLE = "com.folio.files.media.TOGGLE_SHUFFLE"
+    internal const val ACTION_CYCLE_REPEAT = "com.folio.files.media.CYCLE_REPEAT"
     internal const val EXTRA_POSITION_MS = "extra_position_ms"
     internal const val EXTRA_INDEX = "extra_index"
 
@@ -124,6 +128,16 @@ object BackgroundAudioManager {
             putExtra(EXTRA_POSITION_MS, positionMs.coerceAtLeast(0L))
         }
         context.applicationContext.startService(intent)
+    }
+
+    fun toggleShuffle(context: Context) {
+        if (!_state.value.active) return
+        sendAction(context, ACTION_TOGGLE_SHUFFLE)
+    }
+
+    fun cycleRepeatMode(context: Context) {
+        if (!_state.value.active) return
+        sendAction(context, ACTION_CYCLE_REPEAT)
     }
 
     fun stop(context: Context) {
@@ -284,6 +298,20 @@ class BackgroundAudioService : Service() {
                 updateMediaSessionState()
             }
 
+            BackgroundAudioManager.ACTION_TOGGLE_SHUFFLE -> {
+                player.shuffleModeEnabled = !player.shuffleModeEnabled
+                syncStateFromPlayer()
+            }
+
+            BackgroundAudioManager.ACTION_CYCLE_REPEAT -> {
+                player.repeatMode = when (player.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+                syncStateFromPlayer()
+            }
+
             BackgroundAudioManager.ACTION_STOP -> {
                 stopSelfSafely()
             }
@@ -307,7 +335,9 @@ class BackgroundAudioService : Service() {
                 currentIndex = player.currentMediaItemIndex.coerceIn(0, maxIdx),
                 isPlaying = player.isPlaying,
                 positionMs = player.currentPosition.coerceAtLeast(0L),
-                durationMs = player.duration.takeIf { d -> d > 0L } ?: it.durationMs
+                durationMs = player.duration.takeIf { d -> d > 0L } ?: it.durationMs,
+                shuffleEnabled = player.shuffleModeEnabled,
+                repeatMode = player.repeatMode
             )
         }
     }

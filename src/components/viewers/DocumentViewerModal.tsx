@@ -1,8 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { Download, Edit3, FileText, Save, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  Download,
+  Edit3,
+  FileText,
+  RotateCcw,
+  Save,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { FileEntry } from '../../types/files';
 import { createOrUpdateTextFile, getBlob } from '../../services/storageDb';
 import { formatBytes, formatDate, isTextEditable } from '../../utils/formatters';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
 interface DocumentViewerModalProps {
   entry: FileEntry;
@@ -10,12 +23,86 @@ interface DocumentViewerModalProps {
   onSaved: () => void;
 }
 
+interface PdfPageCanvasProps {
+  doc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  zoom: number;
+  containerWidth: number;
+}
+
+const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
+  doc,
+  pageNumber,
+  zoom,
+  containerWidth,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [dims, setDims] = useState<{ w: number; h: number }>({ w: 600, h: 800 });
+
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+
+    (async () => {
+      try {
+        const page = await doc.getPage(pageNumber);
+        if (cancelled) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        const targetBaseWidth = Math.max(280, Math.min(820, containerWidth - 32));
+        const fitScale = targetBaseWidth / baseViewport.width;
+        const displayScale = fitScale * zoom;
+        const cssWidth = baseViewport.width * displayScale;
+        const cssHeight = baseViewport.height * displayScale;
+        setDims({ w: cssWidth, h: cssHeight });
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const renderViewport = page.getViewport({ scale: displayScale * dpr });
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        canvas.width = Math.max(1, Math.floor(renderViewport.width));
+        canvas.height = Math.max(1, Math.floor(renderViewport.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        renderTask = page.render({
+          canvas,
+          canvasContext: ctx,
+          viewport: renderViewport,
+        });
+        await renderTask.promise;
+      } catch {
+        // Ignore cancelled render task
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [doc, pageNumber, zoom, containerWidth]);
+
+  return (
+    <div
+      className="relative bg-white rounded-xl shadow-md border border-slate-200/80 dark:border-slate-700/70 overflow-hidden shrink-0"
+      style={{ width: `${dims.w}px`, height: `${dims.h}px` }}
+    >
+      <canvas ref={canvasRef} className="w-full h-full block" />
+      <span className="absolute bottom-2 right-2.5 px-2 py-0.5 rounded-full bg-black/55 text-white text-[10px] font-mono-tabular">
+        {pageNumber}
+      </span>
+    </div>
+  );
+};
+
 export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   entry,
   onClose,
   onSaved,
 }) => {
-  const [pdfUrl, setPdfUrl] = useState<string>('');
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [containerWidth, setContainerWidth] = useState(720);
   const [textContent, setTextContent] = useState<string>('');
   const [draftContent, setDraftContent] = useState<string>('');
   const [editing, setEditing] = useState(false);
@@ -23,14 +110,35 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef<number>(1);
+  const lastTapRef = useRef<number>(0);
+
   const isPdf = entry.extension === 'pdf' || entry.mimeType === 'application/pdf';
-  const editable = isTextEditable(entry);
+  const isTempPreview = entry.id.startsWith('zip_preview_');
+  const editable = !isPdf && isTextEditable(entry) && !isTempPreview;
+
+  useEffect(() => {
+    const updateWidth = () => {
+      if (scrollRef.current) {
+        setContainerWidth(scrollRef.current.clientWidth || 720);
+      }
+    };
+    updateWidth();
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    let url = '';
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
     setLoading(true);
     setError('');
+    setPdfDoc(null);
+    setNumPages(0);
+    setZoom(1);
 
     if (!entry.blobKey) {
       setLoading(false);
@@ -47,17 +155,21 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           return;
         }
         if (isPdf) {
-          url = URL.createObjectURL(blob);
-          setPdfUrl(url);
-        } else if (editable) {
+          const buffer = await blob.arrayBuffer();
+          loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+          loadedDoc = await loadingTask.promise;
+          if (!active) {
+            void loadedDoc.cleanup();
+            void loadingTask.destroy();
+            return;
+          }
+          setPdfDoc(loadedDoc);
+          setNumPages(loadedDoc.numPages);
+        } else if (isTextEditable(entry)) {
           const text = await blob.text();
           if (!active) return;
           setTextContent(text);
           setDraftContent(text);
-        } else {
-          // Binary office doc preview metadata
-          url = URL.createObjectURL(blob);
-          setPdfUrl(url);
         }
         setLoading(false);
       })
@@ -70,9 +182,47 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
 
     return () => {
       active = false;
-      if (url) URL.revokeObjectURL(url);
+      void loadedDoc?.cleanup();
+      void loadingTask?.destroy();
     };
-  }, [entry.id, entry.blobKey, isPdf, editable]);
+  }, [entry.id, entry.blobKey, isPdf]);
+
+  const clampZoom = (z: number) => Math.min(4, Math.max(0.6, Number(z.toFixed(2))));
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isPdf) return;
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDistRef.current = Math.hypot(dx, dy);
+      pinchStartZoomRef.current = zoom;
+    } else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - lastTapRef.current < 280) {
+        setZoom((z) => (z > 1.2 ? 1 : 2));
+      }
+      lastTapRef.current = now;
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isPdf || e.touches.length !== 2 || pinchStartDistRef.current === null) return;
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    const dist = Math.hypot(dx, dy);
+    const ratio = dist / Math.max(10, pinchStartDistRef.current);
+    setZoom(clampZoom(pinchStartZoomRef.current * ratio));
+  };
+
+  const handleTouchEnd = () => {
+    pinchStartDistRef.current = null;
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isPdf || (!e.ctrlKey && !e.metaKey)) return;
+    e.preventDefault();
+    setZoom((z) => clampZoom(z + (e.deltaY < 0 ? 0.2 : -0.2)));
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -110,13 +260,13 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-0 md:p-6"
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-0 md:p-6"
       role="dialog"
       aria-label={`Document viewer: ${entry.name}`}
     >
-      <div className="w-full h-full md:max-w-4xl md:max-h-[88vh] bg-white dark:bg-[#161B22] md:rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full h-full md:max-w-4xl md:max-h-[90vh] bg-white dark:bg-[#161B22] md:rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400 flex items-center justify-center shrink-0">
               <FileText className="w-5 h-5" />
@@ -127,12 +277,51 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                 {formatBytes(entry.size)}
-                {editable && !loading ? ` · ${lineCount} lines` : ''} · {formatDate(entry.modifiedAt)}
+                {isPdf && numPages > 0
+                  ? ` · ${numPages} ${numPages === 1 ? 'page' : 'pages'}`
+                  : isTextEditable(entry) && !loading
+                  ? ` · ${lineCount} lines`
+                  : ''}{' '}
+                · {formatDate(entry.modifiedAt)}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isPdf && numPages > 0 && (
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 mr-1">
+                <button
+                  onClick={() => setZoom((z) => clampZoom(z - 0.25))}
+                  disabled={zoom <= 0.6}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 text-slate-700 dark:text-slate-200"
+                  aria-label="Zoom out PDF"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <span className="px-1.5 text-xs font-mono-tabular font-semibold text-slate-700 dark:text-slate-200 min-w-[44px] text-center">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  onClick={() => setZoom((z) => clampZoom(z + 0.25))}
+                  disabled={zoom >= 4}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 text-slate-700 dark:text-slate-200"
+                  aria-label="Zoom in PDF"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                {zoom !== 1 && (
+                  <button
+                    onClick={() => setZoom(1)}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400"
+                    aria-label="Reset PDF zoom"
+                    title="Reset zoom"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {editable && !editing && (
               <button
                 onClick={() => setEditing(true)}
@@ -170,7 +359,14 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-auto bg-[#F8FAFC] dark:bg-[#0D1117]">
+        <div
+          ref={scrollRef}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onWheel={handleWheel}
+          className="flex-1 overflow-auto bg-[#F1F5F9] dark:bg-[#0D1117]"
+        >
           {loading ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-500">
               Opening document...
@@ -179,15 +375,22 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             <div className="h-full flex items-center justify-center p-6 text-sm text-rose-600 dark:text-rose-400">
               {error}
             </div>
-          ) : isPdf && pdfUrl ? (
-            <div className="w-full h-full flex flex-col">
-              <iframe
-                src={pdfUrl}
-                title={entry.name}
-                className="w-full flex-1 border-0 bg-white"
-              />
+          ) : isPdf && pdfDoc ? (
+            <div className="min-w-full min-h-full p-4 flex flex-col items-center gap-4">
+              {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
+                <PdfPageCanvas
+                  key={pageNum}
+                  doc={pdfDoc}
+                  pageNumber={pageNum}
+                  zoom={zoom}
+                  containerWidth={containerWidth}
+                />
+              ))}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 pb-2">
+                Pinch or double-tap to zoom · {Math.round(zoom * 100)}%
+              </p>
             </div>
-          ) : editable ? (
+          ) : isTextEditable(entry) ? (
             editing ? (
               <textarea
                 value={draftContent}
