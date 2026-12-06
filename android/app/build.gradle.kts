@@ -48,7 +48,7 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             signingConfig = signingConfigs.getByName("folioSigning")
-            manifestPlaceholders["appLabel"] = "Folio Files Debug"
+            manifestPlaceholders["appLabel"] = "Folio Files"
         }
         release {
             isMinifyEnabled = true

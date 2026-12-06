@@ -1059,6 +1059,148 @@ class AndroidStorageRepository(
         }
     }
 
+    suspend fun persistCloudDocumentUris(uris: List<Uri>, provider: String): Result<List<CloudFileEntity>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolver = context.contentResolver
+                val persisted = ArrayList<CloudFileEntity>(uris.size)
+                for (uri in uris) {
+                    runCatching {
+                        resolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Cloud_File"
+                    var sizeBytes = 0L
+                    resolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (nameIdx >= 0) {
+                                cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                            }
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                sizeBytes = cursor.getLong(sizeIdx)
+                            }
+                        }
+                    }
+                    val mime = resolver.getType(uri) ?: "application/octet-stream"
+                    persisted += CloudFileEntity(
+                        uriString = uri.toString(),
+                        provider = provider,
+                        name = displayName,
+                        mimeType = mime,
+                        sizeBytes = sizeBytes,
+                        isDirectory = false
+                    )
+                }
+                if (persisted.isNotEmpty()) {
+                    dao.upsertCloudFiles(persisted)
+                    ensureCloudProviderConnected(provider, "${persisted.size} items accessible")
+                }
+                persisted
+            }
+        }
+
+    suspend fun persistCloudTreeUri(treeUri: Uri, provider: String): Result<CloudFileEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolver = context.contentResolver
+                runCatching {
+                    resolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val docTree = DocumentFile.fromTreeUri(context, treeUri)
+                    ?: error("Unable to read selected cloud folder.")
+                val folderName = docTree.name?.takeIf { it.isNotBlank() } ?: "$provider Folder"
+                val entity = CloudFileEntity(
+                    uriString = treeUri.toString(),
+                    provider = provider,
+                    name = folderName,
+                    mimeType = "inode/directory",
+                    sizeBytes = 0L,
+                    isDirectory = true
+                )
+                dao.upsertCloudFiles(listOf(entity))
+                ensureCloudProviderConnected(provider, folderName)
+                entity
+            }
+        }
+
+    private suspend fun ensureCloudProviderConnected(provider: String, label: String) {
+        val id = provider.lowercase().replace(Regex("[^a-z0-9]"), "_")
+        dao.upsertCloudAccount(
+            CloudAccountEntity(
+                id = id,
+                provider = provider,
+                displayName = provider,
+                accountLabel = label,
+                endpointUrl = "saf://$id",
+                connected = true
+            )
+        )
+    }
+
+    suspend fun listCloudDirectoryChildren(folderUriString: String): Result<List<CloudFileEntity>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(folderUriString)
+                val doc = DocumentFile.fromTreeUri(context, uri)
+                    ?: DocumentFile.fromSingleUri(context, uri)
+                    ?: error("Folder access expired. Re-link from Cloud Drives.")
+                doc.listFiles()
+                    .mapNotNull { child ->
+                        val name = child.name ?: return@mapNotNull null
+                        CloudFileEntity(
+                            uriString = child.uri.toString(),
+                            provider = "Cloud Folder",
+                            name = name,
+                            mimeType = if (child.isDirectory) "inode/directory" else (child.type ?: "application/octet-stream"),
+                            sizeBytes = if (child.isDirectory) 0L else child.length(),
+                            isDirectory = child.isDirectory,
+                            addedAt = child.lastModified()
+                        )
+                    }
+                    .sortedWith(compareBy<CloudFileEntity> { !it.isDirectory }.thenBy { it.name.lowercase() })
+            }
+        }
+
+    suspend fun cacheCloudUriForPreview(uriString: String, name: String, mimeType: String): Result<DeviceFileItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(uriString)
+                val cacheFolder = File(context.cacheDir, "cloud_preview").apply { mkdirs() }
+                val safeName = name.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                val target = File(cacheFolder, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    target.outputStream().use { out -> input.copyTo(out) }
+                } ?: error("Permission expired or file is offline. Tap Allow Access again.")
+                val ext = target.extension.lowercase()
+                val resolvedMime = mimeType.takeIf { it.isNotBlank() && it != "*/*" }
+                    ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: "application/octet-stream"
+                DeviceFileItem(
+                    path = target.absolutePath,
+                    name = name,
+                    isDirectory = false,
+                    sizeBytes = target.length(),
+                    modifiedAt = target.lastModified(),
+                    mimeType = resolvedMime,
+                    isHidden = false,
+                    contentUri = uri
+                )
+            }
+        }
+
     private fun uniqueImportTarget(target: File): File {
         if (!target.exists()) return target
         val parent = target.parentFile ?: return target

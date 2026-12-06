@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ArrowLeft,
+  CheckCircle2,
   Cloud,
-  ExternalLink,
+  Delete,
+  Download,
   Fingerprint,
   FolderOpen,
   Heart,
@@ -11,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Unlock,
@@ -19,6 +23,7 @@ import {
 import {
   AppSettings,
   CloudAccount,
+  CloudFileItem,
   FileEntry,
   StorageBreakdown,
   ToolScreen,
@@ -34,11 +39,12 @@ import {
 } from '../../services/storageDb';
 import {
   MountedEntry,
+  isDirectoryPickerAvailable,
   pickLocalDirectory,
   readMountedDirectory,
 } from '../../services/localMountService';
 import { FileIcon } from '../FileIcon';
-import { formatBytes, formatDate, generateSalt, hashPin } from '../../utils/formatters';
+import { classifyFileKind, formatBytes, formatDate, generateSalt, getExtension, hashPin } from '../../utils/formatters';
 
 interface ToolsViewProps {
   screen: ToolScreen;
@@ -46,11 +52,15 @@ interface ToolsViewProps {
   breakdown: StorageBreakdown | null;
   favorites: FileEntry[];
   cloudAccounts: CloudAccount[];
+  cloudFiles: CloudFileItem[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onAddCloudAccount: (acct: Omit<CloudAccount, 'id' | 'connectedAt'>) => Promise<void>;
   onRemoveCloudAccount: (id: string) => Promise<void>;
-  onImportCloudFiles: (files: FileList) => void;
+  onAddCloudFiles: (provider: string, files: File[]) => Promise<void>;
+  onRemoveCloudFile: (id: string) => Promise<void>;
+  onOpenCloudFile: (item: CloudFileItem) => void;
+  onSaveCloudFileOffline: (item: CloudFileItem) => Promise<void>;
   onOpenFile: (entry: FileEntry) => void;
   onRefreshAll: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -60,19 +70,19 @@ const CLOUD_PRESETS = [
   {
     id: 'Google Drive',
     title: 'Google Drive',
-    desc: 'Open Google Drive portal or import cloud documents',
+    desc: 'Grant in-app permission to browse Drive folders & files',
     url: 'https://drive.google.com',
   },
   {
     id: 'OneDrive',
     title: 'Microsoft OneDrive',
-    desc: 'Access personal vault, documents & photos',
+    desc: 'Grant in-app permission to access OneDrive files',
     url: 'https://onedrive.live.com',
   },
   {
     id: 'Dropbox',
     title: 'Dropbox',
-    desc: 'Sync & access shared folders and workspaces',
+    desc: 'Grant in-app permission to open Dropbox folders',
     url: 'https://www.dropbox.com',
   },
 ];
@@ -83,11 +93,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   breakdown,
   favorites,
   cloudAccounts,
+  cloudFiles,
   settings,
   onUpdateSettings,
   onAddCloudAccount,
   onRemoveCloudAccount,
-  onImportCloudFiles,
+  onAddCloudFiles,
+  onRemoveCloudFile,
+  onOpenCloudFile,
+  onSaveCloudFileOffline,
   onOpenFile,
   onRefreshAll,
   onNotify,
@@ -98,14 +112,19 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [pinInput, setPinInput] = useState('');
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [pinShakeTick, setPinShakeTick] = useState(0);
   const [cleaningCache, setCleaningCache] = useState(false);
 
-  // Cloud connect modal state
+  // Cloud connect & in-app permission modal state
   const [showCloudModal, setShowCloudModal] = useState(false);
   const [cloudProvider, setCloudProvider] = useState('WebDAV / Custom');
   const [cloudDisplayName, setCloudDisplayName] = useState('');
   const [cloudAccountLabel, setCloudAccountLabel] = useState('');
   const [cloudEndpointUrl, setCloudEndpointUrl] = useState('https://');
+  const [cloudPermissionProvider, setCloudPermissionProvider] = useState<string | null>(null);
+  const [cloudPendingProvider, setCloudPendingProvider] = useState('Google Drive');
+  const [cloudMountedStack, setCloudMountedStack] = useState<FileSystemDirectoryHandle[]>([]);
+  const [cloudMountedEntries, setCloudMountedEntries] = useState<MountedEntry[]>([]);
   const cloudFileInputRef = React.useRef<HTMLInputElement>(null);
 
   // Local directory mount state
@@ -162,18 +181,24 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     onNotify('Secure Folder PIN configured.');
   };
 
-  const handleVerifyPin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleVerifyPinValue = async (candidatePin: string) => {
     setPinError('');
-    if (!settings.securePinHash || !settings.securePinSalt) return;
-    const enteredPin = pinInput;
-    setPinInput('');
-    const candidate = await hashPin(enteredPin, settings.securePinSalt);
+    if (!settings.securePinHash || !settings.securePinSalt || candidatePin.length < 4) return;
+    const candidate = await hashPin(candidatePin, settings.securePinSalt);
     if (candidate === settings.securePinHash) {
+      setPinInput('');
       setVaultUnlocked(true);
     } else {
+      setPinInput('');
+      setPinShakeTick((t) => t + 1);
       setPinError('Incorrect PIN. Please try again.');
     }
+  };
+
+  const handleVerifyPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const enteredPin = pinInput;
+    await handleVerifyPinValue(enteredPin);
   };
 
   const handleBiometricUnlock = async () => {
@@ -268,6 +293,44 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   );
 
   if (screen === 'cloud') {
+    const handleAllowCloudFolder = async (providerName: string) => {
+      const supported = await isDirectoryPickerAvailable();
+      if (!supported) {
+        setCloudPendingProvider(providerName);
+        setCloudPermissionProvider(null);
+        cloudFileInputRef.current?.click();
+        return;
+      }
+      try {
+        const dirHandle = await pickLocalDirectory();
+        setCloudPermissionProvider(null);
+        setCloudMountedStack([dirHandle]);
+        const items = await readMountedDirectory(dirHandle, settings.showHidden);
+        setCloudMountedEntries(items);
+        onNotify(`Connected "${dirHandle.name}" inside ${providerName}.`);
+      } catch {
+        // dismissed
+      }
+    };
+
+    const handleAllowCloudFiles = (providerName: string) => {
+      setCloudPendingProvider(providerName);
+      setCloudPermissionProvider(null);
+      cloudFileInputRef.current?.click();
+    };
+
+    const handleOpenCloudMountedEntry = async (item: MountedEntry) => {
+      if (item.isFolder) {
+        const dir = item.handle as FileSystemDirectoryHandle;
+        setCloudMountedStack((s) => [...s, dir]);
+        setCloudMountedEntries(await readMountedDirectory(dir, settings.showHidden));
+      } else {
+        const file = await (item.handle as FileSystemFileHandle).getFile();
+        await onAddCloudFiles(cloudPendingProvider, [file]);
+        onNotify(`Added "${file.name}" to In-App Cloud Browser.`);
+      }
+    };
+
     return (
       <div className="space-y-5">
         <input
@@ -275,38 +338,173 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           type="file"
           multiple
           className="hidden"
-          onChange={(e) => {
+          onChange={async (e) => {
             if (e.target.files && e.target.files.length > 0) {
-              onImportCloudFiles(e.target.files);
+              const files = Array.from(e.target.files);
               e.target.value = '';
+              await onAddCloudFiles(cloudPendingProvider, files);
             }
           }}
         />
         {renderSubheader(
           'Cloud Drives',
-          'Import cloud files or link Google Drive, OneDrive, Dropbox & WebDAV'
+          'In-app Google Drive, OneDrive & Dropbox folder and file access'
         )}
 
-        <div className="p-5 rounded-3xl bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/50 space-y-3">
+        <div className="p-5 rounded-3xl bg-gradient-to-br from-blue-50/90 to-indigo-50/80 dark:from-blue-950/35 dark:to-indigo-950/25 border border-blue-200/80 dark:border-blue-900/50 space-y-3">
           <div className="flex items-center gap-2.5 text-blue-700 dark:text-blue-300">
             <Cloud className="w-5 h-5" />
-            <h3 className="text-sm font-semibold">Import from Cloud or Device Picker</h3>
+            <h3 className="text-sm font-semibold">Grant In-App Cloud Access</h3>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Pick documents, media, or archives synced via Google Drive, OneDrive, or Dropbox into Folio Files.
+            Allow Folio Files to read and display your Google Drive, OneDrive, or Dropbox folders and files directly inside the app.
           </p>
-          <button
-            onClick={() => cloudFileInputRef.current?.click()}
-            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2"
-          >
-            <Upload className="w-4 h-4" />
-            Browse File Picker
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setCloudPermissionProvider('Google Drive')}
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-sm"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              Connect Google Drive
+            </button>
+            <button
+              onClick={() => {
+                setCloudPendingProvider('Cloud Drive');
+                cloudFileInputRef.current?.click();
+              }}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#16161A] border border-blue-200 dark:border-blue-800/60 hover:bg-slate-50 dark:hover:bg-[#1C1C22] text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-2"
+            >
+              <Upload className="w-4 h-4" />
+              Pick Cloud Files
+            </button>
+          </div>
         </div>
+
+        {/* Mounted Cloud Folder Browser */}
+        {cloudMountedStack.length > 0 && (
+          <section className="p-4 rounded-3xl bg-white dark:bg-[#121214] border border-blue-200/80 dark:border-blue-900/50 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <FolderOpen className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  {cloudMountedStack.map((d) => d.name).join(' / ')}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {cloudMountedStack.length > 1 && (
+                  <button
+                    onClick={async () => {
+                      const next = cloudMountedStack.slice(0, -1);
+                      setCloudMountedStack(next);
+                      setCloudMountedEntries(
+                        await readMountedDirectory(next[next.length - 1], settings.showHidden)
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1C1C22] text-xs font-medium"
+                  >
+                    Up One Level
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setCloudMountedStack([]);
+                    setCloudMountedEntries([]);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1C1C22] text-xs font-medium text-slate-500"
+                >
+                  Close Folder
+                </button>
+              </div>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-[#222228] rounded-2xl border border-slate-200/80 dark:border-[#222228]">
+              {cloudMountedEntries.length === 0 ? (
+                <div className="p-5 text-center text-xs text-slate-500">Folder is empty.</div>
+              ) : (
+                cloudMountedEntries.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => handleOpenCloudMountedEntry(item)}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-[#16161A] text-left"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FileIcon kind={item.kind} extension={item.extension} size="sm" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {item.isFolder ? 'Folder' : formatBytes(item.size)} · {formatDate(item.modifiedAt)}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Synced In-App Cloud Files */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              In-App Cloud Files ({cloudFiles.length})
+            </h3>
+          </div>
+          {cloudFiles.length === 0 ? (
+            <div className="py-8 px-6 text-center rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228]">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No cloud files added yet. Tap Allow Access on any provider below to browse files inside Folio Files.
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228]">
+              {cloudFiles.map((item) => {
+                const ext = getExtension(item.name);
+                const kind = classifyFileKind(item.name, item.mimeType, item.isFolder);
+                return (
+                  <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                    <button
+                      onClick={() => onOpenCloudFile(item)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      <FileIcon kind={kind} extension={ext} size="sm" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {item.provider} · {formatBytes(item.size)}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => onSaveCloudFileOffline(item)}
+                        className="p-2 rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                        title="Save to Downloads offline"
+                        aria-label={`Save ${item.name} offline`}
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => onRemoveCloudFile(item.id)}
+                        className="p-2 rounded-xl text-slate-400 hover:text-rose-500"
+                        aria-label={`Remove ${item.name}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         <section className="space-y-2">
           <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
-            Cloud Providers
+            Cloud Providers (In-App Access)
           </h3>
           <div className="rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228]">
             {CLOUD_PRESETS.map((preset) => {
@@ -330,15 +528,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <a
-                      href={preset.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1C1C22] hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                    <button
+                      onClick={() => setCloudPermissionProvider(preset.id)}
+                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1"
                     >
-                      <span>Open</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                      <span>Allow Access</span>
+                    </button>
                     {!linked && (
                       <button
                         onClick={() => {
@@ -348,7 +543,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           setCloudEndpointUrl(preset.url);
                           setShowCloudModal(true);
                         }}
-                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1C1C22] hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200"
                       >
                         Link
                       </button>
@@ -363,7 +558,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         <section className="space-y-2">
           <div className="flex items-center justify-between px-1">
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Linked Cloud & WebDAV Accounts
+              Linked Cloud & WebDAV Endpoints
             </h3>
             <button
               onClick={() => {
@@ -376,25 +571,23 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               className="text-xs font-semibold text-blue-600 dark:text-blue-400 inline-flex items-center gap-1"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Account
+              Add Endpoint
             </button>
           </div>
 
           {cloudAccounts.length === 0 ? (
-            <div className="py-10 px-6 text-center rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228]">
+            <div className="py-6 px-6 text-center rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228]">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No custom cloud links added yet. Link Google Drive, OneDrive, Dropbox, or WebDAV URLs.
+                No custom WebDAV or cloud bookmarks added yet.
               </p>
             </div>
           ) : (
             <div className="rounded-3xl bg-white dark:bg-[#121214] border border-slate-200/80 dark:border-[#222228] divide-y divide-slate-100 dark:divide-[#222228]">
               {cloudAccounts.map((acct) => (
                 <div key={acct.id} className="flex items-center justify-between gap-3 px-4 py-3.5">
-                  <a
-                    href={acct.endpointUrl || '#'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-3 min-w-0 flex-1"
+                  <button
+                    onClick={() => setCloudPermissionProvider(acct.displayName)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
                   >
                     <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                       <Cloud className="w-5 h-5" />
@@ -407,7 +600,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         {acct.provider} · {acct.accountLabel}
                       </p>
                     </div>
-                  </a>
+                  </button>
                   <button
                     onClick={() => onRemoveCloudAccount(acct.id)}
                     className="p-2 rounded-xl text-slate-400 hover:text-rose-500"
@@ -420,6 +613,55 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
           )}
         </section>
+
+        {/* In-App Cloud Permission Prompt Dialog */}
+        {cloudPermissionProvider && (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setCloudPermissionProvider(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-[#16161A] border border-slate-200 dark:border-[#26262E] space-y-4 shadow-2xl"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Allow {cloudPermissionProvider} Access?
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Select a synced folder or pick files from {cloudPermissionProvider} to display and open directly inside Folio Files.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <button
+                  onClick={() => handleAllowCloudFolder(cloudPermissionProvider)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  Allow Folder Access
+                </button>
+                <button
+                  onClick={() => handleAllowCloudFiles(cloudPermissionProvider)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-100 dark:bg-[#1C1C22] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <Upload className="w-4 h-4" />
+                  Allow Files Access
+                </button>
+              </div>
+              <button
+                onClick={() => setCloudPermissionProvider(null)}
+                className="w-full py-1.5 text-xs font-medium text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+              >
+                Cancel
+              </button>
+            </motion.div>
+          </div>
+        )}
 
         {showCloudModal && (
           <div
@@ -707,17 +949,24 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         {!hasPin ? (
           <form
             onSubmit={handleSetupPin}
-            className="max-w-md mx-auto p-6 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 space-y-4"
+            className="max-w-md mx-auto p-6 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 space-y-5 text-center shadow-lg"
           >
-            <div className="w-12 h-12 rounded-2xl bg-violet-50 text-violet-600 dark:bg-violet-950/70 dark:text-violet-400 flex items-center justify-center">
-              <Shield className="w-6 h-6" />
+            <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+              <motion.div
+                animate={{ scale: [1, 1.28, 1], opacity: [0.35, 0.08, 0.35] }}
+                transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+                className="absolute inset-0 rounded-3xl bg-violet-500/35"
+              />
+              <div className="relative w-16 h-16 rounded-2xl bg-gradient-to-br from-violet-500 to-purple-700 text-white flex items-center justify-center shadow-lg shadow-violet-500/30">
+                <Shield className="w-8 h-8" />
+              </div>
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Set Secure Folder PIN
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                Create Secure Vault PIN
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Create a 4–6 digit PIN. Your PIN is salted and SHA-256 hashed locally on this device.
+                Set a 4–6 digit PIN. Hashed locally with salt inside your private vault.
               </p>
             </div>
             <input
@@ -727,7 +976,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
               placeholder="Enter 4–6 digit PIN"
-              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-sm font-mono-tabular tracking-widest"
+              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-sm font-mono-tabular tracking-widest text-center"
             />
             <input
               type="password"
@@ -736,130 +985,219 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               value={confirmPinInput}
               onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, ''))}
               placeholder="Confirm PIN"
-              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-sm font-mono-tabular tracking-widest"
+              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-sm font-mono-tabular tracking-widest text-center"
             />
             {pinError && <p className="text-xs text-rose-600 dark:text-rose-400">{pinError}</p>}
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium"
+              className="w-full py-3 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold shadow-md shadow-violet-600/20"
             >
-              Enable Secure Folder
+              Lock &amp; Enable Vault
             </button>
           </form>
         ) : !vaultUnlocked ? (
-          <form
+          <motion.form
+            key={pinShakeTick}
+            initial={pinShakeTick > 0 ? { x: -12 } : false}
+            animate={{ x: pinShakeTick > 0 ? [0, -10, 10, -8, 8, -4, 4, 0] : 0 }}
+            transition={{ duration: 0.36 }}
             onSubmit={handleVerifyPin}
-            className="max-w-md mx-auto p-6 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 space-y-4"
+            className="max-w-sm mx-auto p-6 rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 space-y-5 text-center shadow-lg"
           >
-            <div className="w-12 h-12 rounded-2xl bg-violet-50 text-violet-600 dark:bg-violet-950/70 dark:text-violet-400 flex items-center justify-center">
-              <Lock className="w-6 h-6" />
+            {/* Animated Vault Lock Box Emblem */}
+            <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+              <motion.div
+                animate={{ scale: [1, 1.28, 1], opacity: [0.35, 0.08, 0.35] }}
+                transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
+                className="absolute inset-0 rounded-3xl bg-violet-500/35"
+              />
+              <div className="relative w-16 h-16 rounded-2xl bg-gradient-to-br from-violet-500 to-purple-700 text-white flex items-center justify-center shadow-lg shadow-violet-500/30">
+                <Lock className="w-7 h-7" />
+              </div>
             </div>
+
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Unlock Secure Folder
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                Secure Folder Locked
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Enter your PIN to access protected files.
+                Enter your vault PIN or use biometrics to unlock.
               </p>
             </div>
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={6}
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
-              placeholder="Enter PIN"
-              autoFocus
-              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-base font-mono-tabular tracking-widest text-center"
-            />
-            {pinError && <p className="text-xs text-rose-600 dark:text-rose-400">{pinError}</p>}
-            <div className="flex gap-2">
-              <button
-                type="submit"
-                className="flex-1 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium flex items-center justify-center gap-1.5"
-              >
-                <Unlock className="w-4 h-4" />
-                Unlock
-              </button>
-              {settings.biometricEnabled && (
+
+            {/* Animated PIN Dot Indicators */}
+            <div className="flex items-center justify-center gap-3 py-1">
+              {[0, 1, 2, 3, 4, 5].map((idx) => {
+                const filled = idx < pinInput.length;
+                return (
+                  <motion.div
+                    key={idx}
+                    animate={{ scale: filled ? 1.25 : 1 }}
+                    transition={{ type: 'spring', stiffness: 450, damping: 22 }}
+                    className={`w-3.5 h-3.5 rounded-full transition-colors ${
+                      filled
+                        ? 'bg-violet-600 dark:bg-violet-400 shadow-sm shadow-violet-500/40'
+                        : 'bg-slate-200 dark:bg-slate-700'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            {pinError && <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{pinError}</p>}
+
+            {/* Tactile Numeric Keypad */}
+            <div className="grid grid-cols-3 gap-2.5 max-w-[260px] mx-auto">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                <button
+                  key={digit}
+                  type="button"
+                  onClick={() => {
+                    if (pinInput.length < 6) {
+                      setPinError('');
+                      setPinInput((p) => p + digit);
+                    }
+                  }}
+                  className="h-12 rounded-2xl bg-slate-100 dark:bg-[#0D1117] hover:bg-slate-200 dark:hover:bg-slate-800 active:scale-95 text-base font-bold font-mono-tabular text-slate-900 dark:text-white transition-all"
+                >
+                  {digit}
+                </button>
+              ))}
+              {settings.biometricEnabled ? (
                 <button
                   type="button"
                   onClick={handleBiometricUnlock}
-                  className="px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium flex items-center gap-1.5"
+                  className="h-12 rounded-2xl bg-violet-50 dark:bg-violet-950/50 hover:bg-violet-100 text-violet-600 dark:text-violet-300 flex items-center justify-center active:scale-95 transition-all"
+                  aria-label="Unlock with biometrics"
                 >
-                  <Fingerprint className="w-4 h-4" />
-                  Biometric
+                  <Fingerprint className="w-5 h-5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinInput('');
+                    setPinError('');
+                  }}
+                  className="h-12 rounded-2xl bg-slate-100 dark:bg-[#0D1117] hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-semibold text-slate-500 active:scale-95 transition-all"
+                >
+                  Clear
                 </button>
               )}
-            </div>
-          </form>
-        ) : secureItems.length === 0 ? (
-          <div className="py-16 text-center rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800">
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-              Secure Folder is empty
-            </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Select any file in Browse and choose &ldquo;Move to Secure Folder&rdquo; to protect it.
-            </p>
-          </div>
-        ) : (
-          <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-            {secureItems.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+              <button
+                type="button"
+                onClick={() => {
+                  if (pinInput.length < 6) {
+                    setPinError('');
+                    setPinInput((p) => p + '0');
+                  }
+                }}
+                className="h-12 rounded-2xl bg-slate-100 dark:bg-[#0D1117] hover:bg-slate-200 dark:hover:bg-slate-800 active:scale-95 text-base font-bold font-mono-tabular text-slate-900 dark:text-white transition-all"
               >
-                <button
-                  onClick={() => {
-                    if (item.isFolder) {
-                      onNotify(`Move "${item.name}" out of Secure Folder to browse its files.`);
-                    } else {
-                      onOpenFile(item);
-                    }
-                  }}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                >
-                  <FileIcon
-                    kind={item.kind}
-                    extension={item.extension}
-                    folderName={item.isFolder ? item.name : undefined}
-                    size="sm"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                      {item.name}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      {item.isFolder ? 'Folder' : formatBytes(item.size)} · {formatDate(item.modifiedAt)}
-                    </p>
-                  </div>
-                </button>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={async () => {
-                      await restoreFromSecureFolder([item.id], null, 'internal');
-                      setSecureItems(await listSecureEntries());
-                      await onRefreshAll();
-                      onNotify(`Moved "${item.name}" out to Internal Storage.`);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium"
-                  >
-                    Move Out
-                  </button>
-                  <button
-                    onClick={async () => {
-                      await permanentlyDelete([item.id]);
-                      setSecureItems(await listSecureEntries());
-                      await onRefreshAll();
-                      onNotify(`Deleted "${item.name}" from Secure Folder.`);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-medium"
-                  >
-                    Delete
-                  </button>
-                </div>
+                0
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinInput((p) => p.slice(0, -1))}
+                className="h-12 rounded-2xl bg-slate-100 dark:bg-[#0D1117] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center active:scale-95 transition-all"
+                aria-label="Backspace"
+              >
+                <Delete className="w-5 h-5" />
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={pinInput.length < 4}
+              className="w-full py-3 rounded-2xl bg-violet-600 hover:bg-violet-700 disabled:opacity-40 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-md shadow-violet-600/20"
+            >
+              <Unlock className="w-4 h-4" />
+              Unlock Vault
+            </button>
+          </motion.form>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-900/50">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div>
+                <p className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                  Vault Unlocked · {secureItems.length} protected {secureItems.length === 1 ? 'item' : 'items'}
+                </p>
+                <p className="text-xs text-emerald-700 dark:text-emerald-300/80">
+                  Auto-locks when switching tools or minimizing the app.
+                </p>
               </div>
-            ))}
+            </div>
+
+            {secureItems.length === 0 ? (
+              <div className="py-14 text-center rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800">
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  Secure Folder is empty
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Select any file in Browse and choose &ldquo;Move to Secure Folder&rdquo; to protect it.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                {secureItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <button
+                      onClick={() => {
+                        if (item.isFolder) {
+                          onNotify(`Move "${item.name}" out of Secure Folder to browse its files.`);
+                        } else {
+                          onOpenFile(item);
+                        }
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      <FileIcon
+                        kind={item.kind}
+                        extension={item.extension}
+                        folderName={item.isFolder ? item.name : undefined}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {item.isFolder ? 'Folder' : formatBytes(item.size)} · {formatDate(item.modifiedAt)}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={async () => {
+                          await restoreFromSecureFolder([item.id], null, 'internal');
+                          setSecureItems(await listSecureEntries());
+                          await onRefreshAll();
+                          onNotify(`Moved "${item.name}" out to Internal Storage.`);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium"
+                      >
+                        Move Out
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await permanentlyDelete([item.id]);
+                          setSecureItems(await listSecureEntries());
+                          await onRefreshAll();
+                          onNotify(`Deleted "${item.name}" from Secure Folder.`);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-medium"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -987,8 +1325,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     {
       id: 'cloud' as ToolScreen,
       title: 'Cloud Drives',
-      desc: 'Import cloud files or link Google Drive, OneDrive, Dropbox & WebDAV',
-      metric: cloudAccounts.length > 0 ? `${cloudAccounts.length} linked` : 'Ready',
+      desc: 'In-app Google Drive, OneDrive & Dropbox folder and file access',
+      metric: cloudFiles.length > 0 ? `${cloudFiles.length} files` : cloudAccounts.length > 0 ? `${cloudAccounts.length} linked` : 'Ready',
       icon: <Cloud className="w-5 h-5 text-white drop-shadow-sm" />,
       tint: 'bg-gradient-to-br from-sky-400 to-blue-600 shadow-md shadow-sky-500/20',
     },

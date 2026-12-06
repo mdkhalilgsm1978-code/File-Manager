@@ -18,7 +18,9 @@ data class AppPreferencesState(
     val biometricEnabled: Boolean = false,
     val securePinHash: String? = null,
     val securePinSalt: String? = null,
-    val githubRepo: String = BuildConfig.GITHUB_REPO
+    val githubRepo: String = BuildConfig.GITHUB_REPO,
+    val hasCompletedOnboarding: Boolean = false,
+    val lastNotifiedReleaseTag: String? = null
 )
 
 class AppPreferences(context: Context) {
@@ -43,7 +45,9 @@ class AppPreferences(context: Context) {
         securePinSalt = prefs.getString("secure_pin_salt", null),
         githubRepo = prefs.getString("github_repo", BuildConfig.GITHUB_REPO)
             ?.takeIf { it.isNotBlank() }
-            ?: BuildConfig.GITHUB_REPO
+            ?: BuildConfig.GITHUB_REPO,
+        hasCompletedOnboarding = prefs.getBoolean("has_completed_onboarding", false),
+        lastNotifiedReleaseTag = prefs.getString("last_notified_release_tag", null)
     )
 
     fun save(state: AppPreferencesState) {
@@ -58,6 +62,8 @@ class AppPreferences(context: Context) {
             .putString("secure_pin_hash", state.securePinHash)
             .putString("secure_pin_salt", state.securePinSalt)
             .putString("github_repo", state.githubRepo)
+            .putBoolean("has_completed_onboarding", state.hasCompletedOnboarding)
+            .putString("last_notified_release_tag", state.lastNotifiedReleaseTag)
             .apply()
     }
 }

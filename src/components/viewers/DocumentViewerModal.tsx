@@ -48,7 +48,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         const page = await doc.getPage(pageNumber);
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1 });
-        const targetBaseWidth = Math.max(280, Math.min(820, containerWidth - 32));
+        const targetBaseWidth = Math.max(280, Math.min(900, containerWidth));
         const fitScale = targetBaseWidth / baseViewport.width;
         const displayScale = fitScale * zoom;
         const cssWidth = baseViewport.width * displayScale;
@@ -83,7 +83,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
   return (
     <div
-      className="relative bg-white rounded-xl shadow-md border border-slate-200/80 dark:border-slate-700/70 overflow-hidden shrink-0"
+      className="relative bg-white overflow-hidden shrink-0"
       style={{ width: `${dims.w}px`, height: `${dims.h}px` }}
     >
       <canvas ref={canvasRef} className="w-full h-full block" />
@@ -109,6 +109,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [showControls, setShowControls] = useState(true);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinchStartDistRef = useRef<number | null>(null);
@@ -258,6 +259,112 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
 
   const lineCount = textContent ? textContent.split('\n').length : 0;
 
+  if (isPdf) {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-[#121418] text-white flex flex-col select-none"
+        role="dialog"
+        aria-label={`PDF viewer: ${entry.name}`}
+      >
+        {showControls && (
+          <div className="fixed top-0 left-0 right-0 z-30 flex items-center justify-between gap-3 px-4 py-3 bg-[#121418]/80 backdrop-blur-md border-b border-white/10">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                onClick={onClose}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10 text-white transition-colors"
+                aria-label="Close document viewer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold truncate text-white">{entry.name}</h2>
+                <p className="text-xs text-slate-300 tabular-nums truncate">
+                  {numPages > 0 ? `${numPages} ${numPages === 1 ? 'page' : 'pages'} · ` : ''}
+                  {Math.round(zoom * 100)}%
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {numPages > 0 && (
+                <div className="flex items-center gap-1 bg-white/10 rounded-xl p-1">
+                  <button
+                    onClick={() => setZoom((z) => clampZoom(z - 0.25))}
+                    disabled={zoom <= 0.6}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 disabled:opacity-35 text-white"
+                    aria-label="Zoom out PDF"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <span className="px-1.5 text-xs font-mono-tabular font-semibold text-white min-w-[44px] text-center">
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <button
+                    onClick={() => setZoom((z) => clampZoom(z + 0.25))}
+                    disabled={zoom >= 4}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 disabled:opacity-35 text-white"
+                    aria-label="Zoom in PDF"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  {zoom !== 1 && (
+                    <button
+                      onClick={() => setZoom(1)}
+                      className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 text-sky-300"
+                      aria-label="Reset PDF zoom"
+                      title="Reset zoom"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                onClick={handleDownload}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10 text-white transition-colors"
+                aria-label="Download PDF"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div
+          ref={scrollRef}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onWheel={handleWheel}
+          onClick={() => setShowControls((s) => !s)}
+          className="flex-1 overflow-auto bg-[#121418]"
+        >
+          {loading ? (
+            <div className="h-full flex items-center justify-center text-sm text-slate-300">
+              Opening PDF...
+            </div>
+          ) : error ? (
+            <div className="h-full flex items-center justify-center p-6 text-sm text-rose-400">
+              {error}
+            </div>
+          ) : pdfDoc ? (
+            <div className="min-w-full min-h-full pt-14 flex flex-col items-center gap-[2px]">
+              {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
+                <PdfPageCanvas
+                  key={pageNum}
+                  doc={pdfDoc}
+                  pageNumber={pageNum}
+                  zoom={zoom}
+                  containerWidth={containerWidth}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-0 md:p-6"
@@ -277,51 +384,13 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                 {formatBytes(entry.size)}
-                {isPdf && numPages > 0
-                  ? ` · ${numPages} ${numPages === 1 ? 'page' : 'pages'}`
-                  : isTextEditable(entry) && !loading
-                  ? ` · ${lineCount} lines`
-                  : ''}{' '}
-                · {formatDate(entry.modifiedAt)}
+                {isTextEditable(entry) && !loading ? ` · ${lineCount} lines` : ''} ·{' '}
+                {formatDate(entry.modifiedAt)}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isPdf && numPages > 0 && (
-              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 mr-1">
-                <button
-                  onClick={() => setZoom((z) => clampZoom(z - 0.25))}
-                  disabled={zoom <= 0.6}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 text-slate-700 dark:text-slate-200"
-                  aria-label="Zoom out PDF"
-                >
-                  <ZoomOut className="w-4 h-4" />
-                </button>
-                <span className="px-1.5 text-xs font-mono-tabular font-semibold text-slate-700 dark:text-slate-200 min-w-[44px] text-center">
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  onClick={() => setZoom((z) => clampZoom(z + 0.25))}
-                  disabled={zoom >= 4}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 text-slate-700 dark:text-slate-200"
-                  aria-label="Zoom in PDF"
-                >
-                  <ZoomIn className="w-4 h-4" />
-                </button>
-                {zoom !== 1 && (
-                  <button
-                    onClick={() => setZoom(1)}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400"
-                    aria-label="Reset PDF zoom"
-                    title="Reset zoom"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-
             {editable && !editing && (
               <button
                 onClick={() => setEditing(true)}
@@ -361,10 +430,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
         {/* Body */}
         <div
           ref={scrollRef}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onWheel={handleWheel}
           className="flex-1 overflow-auto bg-[#F1F5F9] dark:bg-[#0D1117]"
         >
           {loading ? (
@@ -374,21 +439,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           ) : error ? (
             <div className="h-full flex items-center justify-center p-6 text-sm text-rose-600 dark:text-rose-400">
               {error}
-            </div>
-          ) : isPdf && pdfDoc ? (
-            <div className="min-w-full min-h-full p-4 flex flex-col items-center gap-4">
-              {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
-                <PdfPageCanvas
-                  key={pageNum}
-                  doc={pdfDoc}
-                  pageNumber={pageNum}
-                  zoom={zoom}
-                  containerWidth={containerWidth}
-                />
-              ))}
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 pb-2">
-                Pinch or double-tap to zoom · {Math.round(zoom * 100)}%
-              </p>
             </div>
           ) : isTextEditable(entry) ? (
             editing ? (

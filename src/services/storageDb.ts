@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import {
   AppSettings,
   CloudAccount,
+  CloudFileItem,
   FileEntry,
   InstalledAppItem,
   RecentBatch,
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   biometricEnabled: false,
   biometricCredentialId: null,
   githubRepo: 'mdkhalilgsm1978-code/FolioFiles',
+  hasCompletedOnboarding: false,
 };
 
 function openDb(): Promise<IDBDatabase> {
@@ -1689,6 +1691,62 @@ export async function removeCloudAccount(id: string): Promise<CloudAccount[]> {
   await txPromise(db, [STORE_META], 'readwrite', (tx) =>
     reqToPromise(tx.objectStore(STORE_META).put({ key: 'cloud_accounts_v1', value: next }))
   );
+  return next;
+}
+
+export async function getCloudFiles(): Promise<CloudFileItem[]> {
+  const db = await openDb();
+  const record = await txPromise<{ key: string; value: CloudFileItem[] } | undefined>(
+    db,
+    [STORE_META],
+    'readonly',
+    (tx) => reqToPromise(tx.objectStore(STORE_META).get('cloud_files_v1'))
+  );
+  return (record?.value || []).sort((a, b) => b.addedAt - a.addedAt);
+}
+
+export async function addCloudFilesFromPicker(
+  files: File[],
+  provider: string
+): Promise<CloudFileItem[]> {
+  const current = await getCloudFiles();
+  const added: CloudFileItem[] = [];
+  const now = Date.now();
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const blobKey = makeId('cloudblob');
+    await putBlob(blobKey, file);
+    added.push({
+      id: makeId('cfile'),
+      provider,
+      name: file.name,
+      mimeType: file.type || inferMimeType(file.name, false),
+      size: file.size,
+      isFolder: false,
+      addedAt: now + i,
+      blobKey,
+    });
+  }
+  const next = [...added, ...current];
+  const db = await openDb();
+  await txPromise(db, [STORE_META], 'readwrite', (tx) =>
+    reqToPromise(tx.objectStore(STORE_META).put({ key: 'cloud_files_v1', value: next }))
+  );
+  return next;
+}
+
+export async function removeCloudFileItem(id: string): Promise<CloudFileItem[]> {
+  const current = await getCloudFiles();
+  const target = current.find((item) => item.id === id);
+  const next = current.filter((item) => item.id !== id);
+  const db = await openDb();
+  await txPromise(db, [STORE_META, STORE_BLOBS], 'readwrite', async (tx) => {
+    tx.objectStore(STORE_META).put({ key: 'cloud_files_v1', value: next });
+    if (target?.blobKey) {
+      tx.objectStore(STORE_BLOBS).delete(target.blobKey);
+    }
+    return true;
+  });
   return next;
 }
 

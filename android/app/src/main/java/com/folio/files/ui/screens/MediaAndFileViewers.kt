@@ -987,55 +987,6 @@ private fun MediaPlayerDialog(
                 }
             }
 
-            // Compact Bottom Quick Brightness & Volume Sliders
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0F172A))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Outlined.Brightness6, contentDescription = "Brightness", tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp))
-                    Slider(
-                        value = brightness,
-                        onValueChange = { v ->
-                            val nextB = v.coerceIn(0.05f, 1f)
-                            brightness = nextB
-                            activity?.window?.let { win ->
-                                val lp = win.attributes
-                                lp.screenBrightness = nextB
-                                win.attributes = lp
-                            }
-                        },
-                        valueRange = 0.05f..1f,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Outlined.VolumeUp, contentDescription = "Volume", tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp))
-                    Slider(
-                        value = volumeLevel,
-                        onValueChange = { v ->
-                            val nextV = v.coerceIn(0f, 1f)
-                            volumeLevel = nextV
-                            val streamTarget = (nextV * maxSystemVol).roundToInt().coerceIn(0, maxSystemVol)
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, streamTarget, 0)
-                        },
-                        valueRange = 0f..1f,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
         }
     }
 }
@@ -1058,6 +1009,7 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
     var pages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var totalPdfPages by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
+    var showControls by remember { mutableStateOf(true) }
     var zoomScale by remember(item.path) { mutableFloatStateOf(1f) }
     var panX by remember(item.path) { mutableFloatStateOf(0f) }
     var panY by remember(item.path) { mutableFloatStateOf(0f) }
@@ -1086,72 +1038,22 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Scaffold(
-            topBar = {
-                @OptIn(ExperimentalMaterial3Api::class)
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (totalPdfPages > 0) {
-                                Text(
-                                    "${pages.size}/$totalPdfPages pages · ${(zoomScale * 100f).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close")
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                val next = (zoomScale - 0.35f).coerceIn(1f, 4f)
-                                zoomScale = next
-                                if (next <= 1.01f) {
-                                    panX = 0f
-                                    panY = 0f
-                                }
-                            },
-                            enabled = zoomScale > 1.05f
-                        ) {
-                            Icon(Icons.Outlined.ZoomOut, contentDescription = "Zoom out")
-                        }
-                        IconButton(
-                            onClick = { zoomScale = (zoomScale + 0.35f).coerceIn(1f, 4f) },
-                            enabled = zoomScale < 3.95f
-                        ) {
-                            Icon(Icons.Outlined.ZoomIn, contentDescription = "Zoom in")
-                        }
-                        if (zoomScale > 1.05f) {
-                            TextButton(onClick = {
-                                zoomScale = 1f
-                                panX = 0f
-                                panY = 0f
-                            }) {
-                                Text("Reset")
-                            }
-                        }
-                    }
-                )
-            }
-        ) { pad ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF121418))
+        ) {
             if (loading) {
-                Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White)
                 }
             } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(pad)
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
                         .pointerInput(item.path) {
                             detectTapGestures(
+                                onTap = { showControls = !showControls },
                                 onDoubleTap = {
                                     if (zoomScale > 1.05f) {
                                         zoomScale = 1f
@@ -1198,17 +1100,89 @@ private fun PdfViewerDialog(item: DeviceFileItem, onClose: () -> Unit) {
                                 translationX = panX,
                                 translationY = panY
                             ),
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(0.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         userScrollEnabled = zoomScale <= 1.05f
                     ) {
                         items(pages) { bmp ->
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = null,
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)),
+                                modifier = Modifier.fillMaxWidth(),
                                 contentScale = ContentScale.FillWidth
                             )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xCC121418))
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (totalPdfPages > 0) {
+                            Text(
+                                text = "${pages.size}/$totalPdfPages pages · ${(zoomScale * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = (zoomScale - 0.35f).coerceIn(1f, 4f)
+                            zoomScale = next
+                            if (next <= 1.01f) {
+                                panX = 0f
+                                panY = 0f
+                            }
+                        },
+                        enabled = zoomScale > 1.05f
+                    ) {
+                        Icon(
+                            Icons.Outlined.ZoomOut,
+                            contentDescription = "Zoom out",
+                            tint = if (zoomScale > 1.05f) Color.White else Color.White.copy(alpha = 0.35f)
+                        )
+                    }
+                    IconButton(
+                        onClick = { zoomScale = (zoomScale + 0.35f).coerceIn(1f, 4f) },
+                        enabled = zoomScale < 3.95f
+                    ) {
+                        Icon(
+                            Icons.Outlined.ZoomIn,
+                            contentDescription = "Zoom in",
+                            tint = if (zoomScale < 3.95f) Color.White else Color.White.copy(alpha = 0.35f)
+                        )
+                    }
+                    if (zoomScale > 1.05f) {
+                        TextButton(onClick = {
+                            zoomScale = 1f
+                            panX = 0f
+                            panY = 0f
+                        }) {
+                            Text("Reset", color = Color(0xFF93C5FD))
                         }
                     }
                 }

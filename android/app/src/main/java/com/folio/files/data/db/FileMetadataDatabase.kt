@@ -74,6 +74,17 @@ data class CloudAccountEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "cloud_files")
+data class CloudFileEntity(
+    @PrimaryKey val uriString: String,
+    val provider: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val isDirectory: Boolean,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface FileMetadataDao {
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
@@ -141,6 +152,15 @@ interface FileMetadataDao {
 
     @Query("DELETE FROM cloud_accounts WHERE id = :id")
     suspend fun deleteCloudAccount(id: String)
+
+    @Query("SELECT * FROM cloud_files ORDER BY isDirectory DESC, addedAt DESC")
+    fun observeCloudFiles(): Flow<List<CloudFileEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCloudFiles(files: List<CloudFileEntity>)
+
+    @Query("DELETE FROM cloud_files WHERE uriString = :uriString")
+    suspend fun deleteCloudFile(uriString: String)
 }
 
 @Database(
@@ -151,9 +171,10 @@ interface FileMetadataDao {
         SecureVaultEntity::class,
         TagEntity::class,
         TaggedFileEntity::class,
-        CloudAccountEntity::class
+        CloudAccountEntity::class,
+        CloudFileEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class FileMetadataDatabase : RoomDatabase() {
@@ -203,6 +224,24 @@ abstract class FileMetadataDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cloud_files (
+                        uriString TEXT PRIMARY KEY NOT NULL,
+                        provider TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        mimeType TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        isDirectory INTEGER NOT NULL,
+                        addedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): FileMetadataDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -210,7 +249,7 @@ abstract class FileMetadataDatabase : RoomDatabase() {
                     FileMetadataDatabase::class.java,
                     "folio_metadata.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -270,47 +270,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         )}
       </div>
 
-      {/* Bottom Controls + Brightness & Volume Bars */}
+      {/* Bottom Controls */}
       <div className="px-4 py-3.5 bg-gradient-to-t from-black/95 to-transparent space-y-3 z-20">
-        {/* Inline Quick Brightness & Volume Sliders */}
-        <div className="grid grid-cols-2 gap-4 px-1">
-          <label className="flex items-center gap-2 text-xs text-slate-300">
-            <Sun className="w-4 h-4 text-amber-300 shrink-0" />
-            <input
-              type="range"
-              min={0.35}
-              max={1.5}
-              step={0.05}
-              value={brightness}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                setBrightness(v);
-                showHud('brightness', ((v - 0.35) / 1.15) * 100);
-              }}
-              className="flex-1 accent-amber-400 h-1 cursor-pointer"
-              aria-label="Video brightness"
-            />
-          </label>
-          <label className="flex items-center gap-2 text-xs text-slate-300">
-            <Volume2 className="w-4 h-4 text-sky-300 shrink-0" />
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={volume}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                setVolume(v);
-                setMuted(v === 0);
-                showHud('volume', v * 100);
-              }}
-              className="flex-1 accent-sky-400 h-1 cursor-pointer"
-              aria-label="Video volume"
-            />
-          </label>
-        </div>
-
         {/* Seek Bar */}
         <div className="flex items-center gap-3">
           <span className="text-xs font-mono-tabular w-11 text-right">{formatDuration(currentTime)}</span>

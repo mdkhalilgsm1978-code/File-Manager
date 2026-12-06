@@ -70,6 +70,17 @@ export interface CloudAccount {
   connectedAt: number;
 }
 
+export interface CloudFileItem {
+  id: string;
+  provider: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  isFolder: boolean;
+  addedAt: number;
+  blobKey?: string;
+}
+
 export interface SourceShortcut {
   id: string;
   label: string;
@@ -100,6 +111,7 @@ export interface AppSettings {
   biometricEnabled: boolean;
   biometricCredentialId: string | null;
   githubRepo: string;
+  hasCompletedOnboarding: boolean;
 }
 
 export interface StorageBreakdown {

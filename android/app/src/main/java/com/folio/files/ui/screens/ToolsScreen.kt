@@ -1,8 +1,13 @@
 package com.folio.files.ui.screens
 
-import android.content.Intent
-import android.net.Uri
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,13 +25,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.data.db.*
@@ -89,8 +94,14 @@ fun ToolsScreen(
     trash: List<TrashEntryEntity>,
     secureItems: List<SecureVaultEntity>,
     cloudAccounts: List<CloudAccountEntity>,
+    cloudFiles: List<CloudFileEntity>,
     onNavigateSubScreen: (ToolSubScreen) -> Unit,
-    onOpenCloudPicker: () -> Unit,
+    onOpenCloudFolderPicker: (String) -> Unit,
+    onOpenCloudMultiPicker: (String) -> Unit,
+    onOpenCloudItem: (CloudFileEntity) -> Unit,
+    onNavigateUpCloudFolder: () -> Unit,
+    onSaveCloudOffline: (CloudFileEntity) -> Unit,
+    onRemoveCloudFile: (String) -> Unit,
     onConnectCloudAccount: (provider: String, displayName: String, accountLabel: String, endpointUrl: String) -> Unit,
     onRemoveCloudAccount: (String) -> Unit,
     onClearCache: () -> Unit,
@@ -113,8 +124,12 @@ fun ToolsScreen(
                 ToolCardSpec(
                     screen = ToolSubScreen.CLOUD,
                     title = "Cloud Drives",
-                    desc = "Browse & import from Google Drive, OneDrive, Dropbox, or WebDAV links",
-                    metric = if (cloudAccounts.isEmpty()) "Ready" else "${cloudAccounts.size} linked",
+                    desc = "Grant in-app folder or file access to browse Google Drive, OneDrive & Dropbox",
+                    metric = when {
+                        cloudFiles.isNotEmpty() -> "${cloudFiles.size} items"
+                        cloudAccounts.isNotEmpty() -> "${cloudAccounts.size} linked"
+                        else -> "Ready"
+                    },
                     icon = Icons.Outlined.CloudQueue,
                     iconTint = Color(0xFF0284C7)
                 ),
@@ -230,227 +245,386 @@ fun ToolsScreen(
         }
 
         ToolSubScreen.CLOUD -> {
-            val context = LocalContext.current
+            var permissionPromptProvider by remember { mutableStateOf<String?>(null) }
             var showConnectDialog by remember { mutableStateOf(false) }
-            var draftProvider by remember { mutableStateOf("WebDAV / Cloud") }
+            var draftProvider by remember { mutableStateOf("WebDAV / Custom") }
             var draftLabel by remember { mutableStateOf("") }
             var draftAccount by remember { mutableStateOf("") }
             var draftUrl by remember { mutableStateOf("") }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                item {
+            if (state.cloudFolderStack.isNotEmpty()) {
+                val activeFolderName = state.cloudFolderStack.last().second
+                Column(modifier = Modifier.fillMaxSize()) {
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(16.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    Icons.Outlined.CloudUpload,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                            IconButton(onClick = onNavigateUpCloudFolder, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Outlined.ArrowBack, contentDescription = "Up")
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(activeFolderName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "Import directly from Cloud",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    state.cloudFolderStack.joinToString(" / ") { it.second },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                "Open files from mounted Google Drive, OneDrive, or Dropbox directly using Android's secure Document Picker and view or save them offline in Downloads/Cloud Imports.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                            )
-                            Button(onClick = onOpenCloudPicker, shape = RoundedCornerShape(12.dp)) {
-                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Browse Cloud Picker")
+                            if (state.loadingCloudFolder) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+
+                    if (state.cloudFolderChildren.isEmpty() && !state.loadingCloudFolder) {
+                        Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                            EmptyToolCard("Cloud folder is empty", "No readable files or subfolders were found inside $activeFolderName.")
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(state.cloudFolderChildren, key = { it.uriString }) { entry ->
+                                CloudEntryRow(
+                                    entry = entry,
+                                    onOpen = { onOpenCloudItem(entry) },
+                                    onSaveOffline = if (entry.isDirectory) null else ({ onSaveCloudOffline(entry) }),
+                                    onRemove = null
+                                )
                             }
                         }
                     }
                 }
-
-                item {
-                    Text(
-                        "Cloud Providers",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            CLOUD_PRESETS.forEachIndexed { idx, preset ->
-                                val isLinked = cloudAccounts.any { it.provider == preset.id }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val launchIntent = preset.packageName?.let {
-                                                context.packageManager.getLaunchIntentForPackage(it)
-                                            }
-                                            if (launchIntent != null) {
-                                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                context.startActivity(launchIntent)
-                                            } else {
-                                                onOpenCloudPicker()
-                                            }
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = preset.tint.copy(alpha = 0.14f),
-                                        modifier = Modifier.size(40.dp)
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                        modifier = Modifier.size(38.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                Icons.Outlined.CloudQueue,
+                                                Icons.Outlined.CloudDone,
                                                 contentDescription = null,
-                                                tint = preset.tint,
-                                                modifier = Modifier.size(21.dp)
+                                                tint = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(preset.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Column {
                                         Text(
-                                            preset.subtitle,
+                                            "In-App Google Drive & Cloud Browser",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            "Permission stays inside Folio Files",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
                                         )
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            if (isLinked) {
-                                                onOpenCloudPicker()
-                                            } else {
-                                                draftProvider = preset.id
-                                                draftLabel = preset.title
-                                                draftAccount = ""
-                                                draftUrl = preset.webUrl
-                                                showConnectDialog = true
-                                            }
-                                        }
-                                    ) {
-                                        Text(if (isLinked) "Open" else "Link")
-                                    }
                                 }
-                                if (idx < CLOUD_PRESETS.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 70.dp, end = 16.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant
-                                    )
+                                Text(
+                                    "Grant folder or file permission to view and open your Google Drive, OneDrive, or Dropbox files right here without leaving the app.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { permissionPromptProvider = "Google Drive" },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Allow Folder", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onOpenCloudMultiPicker("Cloud Storage") },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Select Files", maxLines = 1)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    item {
                         Text(
-                            "Linked Cloud & WebDAV Accounts",
+                            "Connected Cloud Files & Folders (${cloudFiles.size})",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold
                         )
-                        TextButton(onClick = {
-                            draftProvider = "WebDAV / Custom"
-                            draftLabel = ""
-                            draftAccount = ""
-                            draftUrl = "https://"
-                            showConnectDialog = true
-                        }) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add Account")
-                        }
                     }
-                }
 
-                if (cloudAccounts.isEmpty()) {
-                    item {
-                        EmptyToolCard(
-                            "No custom cloud links added",
-                            "Link Google Drive, OneDrive, Dropbox, Nextcloud, or WebDAV URLs for instant access."
-                        )
-                    }
-                } else {
-                    items(cloudAccounts, key = { it.id }) { acct ->
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable {
-                                    if (acct.endpointUrl.startsWith("http", ignoreCase = true)) {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse(acct.endpointUrl))
-                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            )
-                                        }
-                                    } else {
-                                        onOpenCloudPicker()
-                                    }
-                                },
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            ListItem(
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                leadingContent = {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                },
-                                headlineContent = { Text(acct.displayName, fontWeight = FontWeight.SemiBold) },
-                                supportingContent = {
-                                    Text("${acct.provider} · ${acct.accountLabel}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                },
-                                trailingContent = {
-                                    IconButton(onClick = { onRemoveCloudAccount(acct.id) }) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Disconnect")
-                                    }
-                                }
+                    if (cloudFiles.isEmpty()) {
+                        item {
+                            EmptyToolCard(
+                                "No cloud folders or files connected yet",
+                                "Tap Allow Folder or choose a provider below to grant in-app access and browse your files here."
+                            )
+                        }
+                    } else {
+                        items(cloudFiles, key = { it.uriString }) { cf ->
+                            CloudEntryRow(
+                                entry = cf,
+                                onOpen = { onOpenCloudItem(cf) },
+                                onSaveOffline = if (cf.isDirectory) null else ({ onSaveCloudOffline(cf) }),
+                                onRemove = { onRemoveCloudFile(cf.uriString) }
                             )
                         }
                     }
+
+                    item {
+                        Text(
+                            "Cloud Providers",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                CLOUD_PRESETS.forEachIndexed { idx, preset ->
+                                    val isLinked = cloudAccounts.any { it.provider == preset.id } ||
+                                        cloudFiles.any { it.provider.equals(preset.id, ignoreCase = true) }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { permissionPromptProvider = preset.id }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = preset.tint.copy(alpha = 0.14f),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Outlined.CloudQueue,
+                                                    contentDescription = null,
+                                                    tint = preset.tint,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(preset.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                if (isLinked) "Access granted · Tap to browse or add more"
+                                                else "Tap to grant in-app read & browse permission",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { permissionPromptProvider = preset.id },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(if (isLinked) "Browse" else "Allow")
+                                        }
+                                    }
+                                    if (idx < CLOUD_PRESETS.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 70.dp, end = 16.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "WebDAV & Custom Bookmarks",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            TextButton(onClick = {
+                                draftProvider = "WebDAV / Custom"
+                                draftLabel = ""
+                                draftAccount = ""
+                                draftUrl = "https://"
+                                showConnectDialog = true
+                            }) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Endpoint")
+                            }
+                        }
+                    }
+
+                    if (cloudAccounts.isNotEmpty()) {
+                        items(cloudAccounts, key = { it.id }) { acct ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { permissionPromptProvider = acct.provider },
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                ListItem(
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    leadingContent = {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        }
+                                    },
+                                    headlineContent = { Text(acct.displayName, fontWeight = FontWeight.SemiBold) },
+                                    supportingContent = {
+                                        Text("${acct.provider} · ${acct.accountLabel}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    trailingContent = {
+                                        IconButton(onClick = { onRemoveCloudAccount(acct.id) }) {
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Disconnect")
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
+            }
+
+            permissionPromptProvider?.let { targetProvider ->
+                AlertDialog(
+                    onDismissRequest = { permissionPromptProvider = null },
+                    icon = {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(56.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Outlined.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "Allow $targetProvider Access?",
+                            textAlign = TextAlign.Center,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Grant Folio Files permission to read and browse your $targetProvider folders and files directly inside the app.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Outlined.FolderShared, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        text = "Pick a $targetProvider folder for ongoing in-app browsing, or select individual files.",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            permissionPromptProvider = null
+                            onOpenCloudFolderPicker(targetProvider)
+                        }) {
+                            Text("Allow Folder Access")
+                        }
+                    },
+                    dismissButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { permissionPromptProvider = null }) {
+                                Text("Deny")
+                            }
+                            TextButton(onClick = {
+                                permissionPromptProvider = null
+                                onOpenCloudMultiPicker(targetProvider)
+                            }) {
+                                Text("Allow Files")
+                            }
+                        }
+                    }
+                )
             }
 
             if (showConnectDialog) {
@@ -476,7 +650,7 @@ fun ToolsScreen(
                             OutlinedTextField(
                                 value = draftUrl,
                                 onValueChange = { draftUrl = it },
-                                label = { Text("Portal / WebDAV URL") },
+                                label = { Text("WebDAV / Endpoint URL") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -659,6 +833,28 @@ fun ToolsScreen(
             val hasPin = state.preferences.securePinHash != null
             var pin by remember(state.vaultUnlocked, state.toolScreen) { mutableStateOf("") }
             var pinError by remember(state.vaultUnlocked, state.toolScreen) { mutableStateOf("") }
+            var shakeTrigger by remember { mutableIntStateOf(0) }
+            val shakeX = remember { Animatable(0f) }
+
+            LaunchedEffect(shakeTrigger) {
+                if (shakeTrigger > 0) {
+                    val offsets = listOf(-18f, 18f, -14f, 14f, -8f, 8f, 0f)
+                    for (target in offsets) {
+                        shakeX.animateTo(target, animationSpec = tween(durationMillis = 45, easing = LinearEasing))
+                    }
+                }
+            }
+
+            val vaultPulse = rememberInfiniteTransition(label = "VaultAura")
+            val auraScale by vaultPulse.animateFloat(
+                initialValue = 0.94f,
+                targetValue = 1.12f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1900),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "AuraScale"
+            )
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -667,95 +863,230 @@ fun ToolsScreen(
             ) {
                 if (state.vaultUnlocked) {
                     item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = {
-                                pin = ""
-                                pinError = ""
-                                onLockVault()
-                            }) {
-                                Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Lock Vault")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            color = Color(0xFF064E3B).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF10B981).copy(alpha = 0.2f),
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = Color(0xFF10B981))
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Vault Unlocked", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${secureItems.size} protected ${if (secureItems.size == 1) "item" else "items"} · Hidden from search",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                FilledTonalButton(onClick = {
+                                    pin = ""
+                                    pinError = ""
+                                    onLockVault()
+                                }) {
+                                    Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Lock")
+                                }
                             }
                         }
                     }
                 }
 
-                if (!hasPin) {
+                if (!hasPin || !state.vaultUnlocked) {
                     item {
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { translationX = shakeX.value },
+                            shape = RoundedCornerShape(26.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLowest,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("Set Secure Folder PIN", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                OutlinedTextField(
-                                    value = pin,
-                                    onValueChange = { pin = it.filter(Char::isDigit).take(6) },
-                                    label = { Text("Create 4-6 digit PIN") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                // Animated Lock Vault Box Graphic
+                                Box(
+                                    modifier = Modifier.size(104.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(92.dp)
+                                            .scale(auraScale)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.radialGradient(
+                                                    colors = listOf(
+                                                        Color(0xFF7C3AED).copy(alpha = 0.28f),
+                                                        Color.Transparent
+                                                    )
+                                                )
+                                            )
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = Color.Transparent,
+                                        shadowElevation = 6.dp,
+                                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.45f)),
+                                        modifier = Modifier.size(68.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.background(
+                                                Brush.linearGradient(
+                                                    colors = listOf(Color(0xFF6D28D9), Color(0xFF4F46E5))
+                                                )
+                                            ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (!hasPin) Icons.Outlined.Shield else Icons.Outlined.Lock,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(32.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = if (!hasPin) "Create Vault PIN" else "Unlock Secure Folder",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (!hasPin) "Enter a 4–6 digit PIN to seal your private vault"
+                                        else "Enter your vault PIN or use biometrics",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+
+                                // Animated PIN Slot Dots
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val slots = 6
+                                    repeat(slots) { idx ->
+                                        val filled = idx < pin.length
+                                        val dotScale by animateFloatAsState(
+                                            targetValue = if (filled) 1.18f else 1f,
+                                            label = "PinDotScale$idx"
+                                        )
+                                        Surface(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .scale(dotScale),
+                                            shape = CircleShape,
+                                            color = if (filled) Color(0xFF7C3AED) else MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(
+                                                1.5.dp,
+                                                if (filled) Color(0xFF8B5CF6) else MaterialTheme.colorScheme.outline
+                                            )
+                                        ) {}
+                                    }
+                                }
+
+                                if (pinError.isNotEmpty()) {
+                                    Text(
+                                        text = pinError,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                // Tactile Numeric Keypad
+                                val keypadRows = listOf(
+                                    listOf("1", "2", "3"),
+                                    listOf("4", "5", "6"),
+                                    listOf("7", "8", "9"),
+                                    listOf(if (hasPin && state.preferences.biometricEnabled) "BIO" else "CLR", "0", "DEL")
                                 )
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth()
+                                ) {
+                                    keypadRows.forEach { rowKeys ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            rowKeys.forEach { key ->
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(54.dp)
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .clickable {
+                                                            pinError = ""
+                                                            when (key) {
+                                                                "DEL" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                                                                "CLR" -> pin = ""
+                                                                "BIO" -> onBiometricUnlock()
+                                                                else -> if (pin.length < 6) pin += key
+                                                            }
+                                                        },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        when (key) {
+                                                            "DEL" -> Icon(Icons.Outlined.Backspace, contentDescription = "Backspace", modifier = Modifier.size(20.dp))
+                                                            "BIO" -> Icon(Icons.Outlined.Fingerprint, contentDescription = "Biometric", tint = Color(0xFF7C3AED), modifier = Modifier.size(24.dp))
+                                                            "CLR" -> Text("Clear", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            else -> Text(key, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Button(
                                     enabled = pin.length >= 4,
                                     onClick = {
                                         val entered = pin
                                         pin = ""
-                                        pinError = ""
-                                        onSetupPin(entered)
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("Enable Secure Folder")
-                                }
-                            }
-                        }
-                    }
-                } else if (!state.vaultUnlocked) {
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Unlock Secure Folder", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                OutlinedTextField(
-                                    value = pin,
-                                    onValueChange = { pin = it.filter(Char::isDigit).take(6) },
-                                    label = { Text("Enter PIN") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (pinError.isNotEmpty()) {
-                                    Text(pinError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        val entered = pin
-                                        pin = ""
-                                        if (!onVerifyPin(entered)) pinError = "Incorrect PIN"
-                                        else pinError = ""
-                                    }, shape = RoundedCornerShape(12.dp)) {
-                                        Icon(Icons.Outlined.LockOpen, contentDescription = null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Unlock")
-                                    }
-                                    if (state.preferences.biometricEnabled) {
-                                        OutlinedButton(onClick = {
-                                            pin = ""
+                                        if (!hasPin) {
                                             pinError = ""
-                                            onBiometricUnlock()
-                                        }, shape = RoundedCornerShape(12.dp)) {
-                                            Icon(Icons.Outlined.Fingerprint, contentDescription = null)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Biometric")
+                                            onSetupPin(entered)
+                                        } else if (!onVerifyPin(entered)) {
+                                            pinError = "Incorrect PIN. Try again."
+                                            shakeTrigger++
+                                        } else {
+                                            pinError = ""
                                         }
-                                    }
+                                    },
+                                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().height(48.dp),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (!hasPin) Icons.Outlined.VerifiedUser else Icons.Outlined.LockOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(if (!hasPin) "Enable Secure Folder" else "Unlock Vault")
                                 }
                             }
                         }
@@ -836,6 +1167,65 @@ fun ToolsScreen(
 }
 
 @Composable
+private fun CloudEntryRow(
+    entry: CloudFileEntity,
+    onOpen: () -> Unit,
+    onSaveOffline: (() -> Unit)?,
+    onRemove: (() -> Unit)?
+) {
+    val iconItem = DeviceFileItem(
+        path = entry.name,
+        name = entry.name,
+        isDirectory = entry.isDirectory,
+        sizeBytes = entry.sizeBytes,
+        modifiedAt = entry.addedAt,
+        mimeType = entry.mimeType,
+        isHidden = false
+    )
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpen),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = { PremiumFileIcon(item = iconItem, size = 42.dp) },
+            headlineContent = {
+                Text(entry.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            supportingContent = {
+                val meta = if (entry.isDirectory) {
+                    "${entry.provider} · Folder"
+                } else {
+                    "${entry.provider} · ${formatBytes(entry.sizeBytes)}"
+                }
+                Text(meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onSaveOffline != null) {
+                        IconButton(onClick = onSaveOffline) {
+                            Icon(Icons.Outlined.DownloadForOffline, contentDescription = "Save Offline", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    if (onRemove != null) {
+                        IconButton(onClick = onRemove) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Remove")
+                        }
+                    } else if (entry.isDirectory) {
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
 private fun EmptyToolCard(title: String, subtitle: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -849,7 +1239,7 @@ private fun EmptyToolCard(title: String, subtitle: String) {
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
     }
 }

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   Download,
+  Edit3,
   Fingerprint,
   HardDrive,
   Info,
@@ -8,6 +10,7 @@ import {
   Moon,
   RefreshCw,
   Shield,
+  ShieldCheck,
   Sparkles,
   Sun,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ interface SettingsViewProps {
   settings: AppSettings;
   breakdown: StorageBreakdown | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onOpenPermissionsSetup: () => void;
   onRefreshAll: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -34,11 +38,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   breakdown,
   onUpdateSettings,
+  onOpenPermissionsSetup,
   onRefreshAll,
   onNotify,
 }) => {
   const [clearing, setClearing] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [editingRepo, setEditingRepo] = useState(false);
+  const [repoDraft, setRepoDraft] = useState(settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles');
   const [latestRelease, setLatestRelease] = useState<{
     tagName: string;
     notes: string;
@@ -124,34 +131,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
     setCheckingUpdate(true);
     try {
-      const res = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json' },
+      const headers = {
+        Accept: 'application/vnd.github+json',
+        'Cache-Control': 'no-cache',
+      };
+      let res = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+        headers,
+        cache: 'no-store',
       });
+      let data: { tag_name?: string; body?: string; assets?: { name?: string; browser_download_url?: string; size?: number }[] } | null = null;
+
       if (res.status === 404) {
-        setLatestRelease(null);
-        onNotify('No published releases found on this repository yet.');
-        return;
-      }
-      if (!res.ok) {
+        const listRes = await fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=10`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (!listRes.ok) {
+          setLatestRelease(null);
+          onNotify('No published releases found on this repository yet.');
+          return;
+        }
+        const list = await listRes.json();
+        data = Array.isArray(list) ? list.find((r: { draft?: boolean }) => !r?.draft) || null : null;
+        if (!data) {
+          setLatestRelease(null);
+          onNotify('No published releases found on this repository yet.');
+          return;
+        }
+      } else if (!res.ok) {
         onNotify(`GitHub check failed (HTTP ${res.status}).`);
         return;
+      } else {
+        data = await res.json();
       }
-      const data = await res.json();
-      const tagName = String(data.tag_name || '');
+
+      const tagName = String(data?.tag_name || '');
       if (!tagName || !isNewerTag(tagName, CURRENT_VERSION)) {
         setLatestRelease(null);
         onNotify(`You are on the latest version (v${CURRENT_VERSION}).`);
         return;
       }
-      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const assets = Array.isArray(data?.assets) ? data.assets : [];
       const apkAsset =
-        assets.find((a: { name?: string }) => typeof a.name === 'string' && a.name.toLowerCase().includes('release') && a.name.toLowerCase().endsWith('.apk')) ||
-        assets.find((a: { name?: string }) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')) ||
+        assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase().includes('release') && a.name.toLowerCase().endsWith('.apk')) ||
+        assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')) ||
         null;
 
       setLatestRelease({
         tagName,
-        notes: formatReleaseNotes(String(data.body || '')),
+        notes: formatReleaseNotes(String(data?.body || '')),
         apkName: apkAsset?.name ?? null,
         apkUrl: apkAsset?.browser_download_url ?? null,
         apkSize: Number(apkAsset?.size || 0),
@@ -457,6 +485,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400 flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                App Permissions
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Manage Storage, Cloud Folder &amp; Update Notifications
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onOpenPermissionsSetup}
+            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            Configure
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400 flex items-center justify-center">
               <HardDrive className="w-4 h-4" />
             </div>
             <div>
@@ -502,6 +553,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
             <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-[#222228]">
+          {editingRepo ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleaned = repoDraft
+                  .trim()
+                  .replace(/^https:\/\/github\.com\//, '')
+                  .replace(/^\/+|\/+$/g, '');
+                if (cleaned.includes('/')) {
+                  await onUpdateSettings({ githubRepo: cleaned });
+                  setRepoDraft(cleaned);
+                  setEditingRepo(false);
+                  onNotify('Update repository saved.');
+                } else {
+                  onNotify('Enter repository as owner/repo.');
+                }
+              }}
+              className="flex flex-wrap items-center gap-2 w-full"
+            >
+              <input
+                type="text"
+                value={repoDraft}
+                onChange={(e) => setRepoDraft(e.target.value)}
+                placeholder="owner/repo"
+                className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 text-xs font-mono-tabular"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-medium"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRepoDraft(settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles');
+                  setEditingRepo(false);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium"
+              >
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                Source: {settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles'}
+              </p>
+              <button
+                onClick={() => {
+                  setRepoDraft(settings.githubRepo || 'mdkhalilgsm1978-code/FolioFiles');
+                  setEditingRepo(true);
+                }}
+                className="text-xs font-medium text-blue-600 dark:text-blue-400 inline-flex items-center gap-1"
+              >
+                <Edit3 className="w-3 h-3" />
+                Change Source
+              </button>
+            </>
+          )}
         </div>
 
         {latestRelease && (

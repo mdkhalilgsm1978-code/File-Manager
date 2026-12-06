@@ -1,13 +1,21 @@
 package com.folio.files.update
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.folio.files.BuildConfig
+import com.folio.files.R
+import com.folio.files.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,6 +24,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -48,6 +57,9 @@ sealed interface UpdateInstallEvent {
 object GitHubAppUpdater {
 
     const val ACTION_INSTALL_RESULT = "com.folio.files.action.UPDATE_INSTALL_RESULT"
+    const val EXTRA_OPEN_UPDATE = "com.folio.files.extra.OPEN_UPDATE"
+    private const val UPDATE_CHANNEL_ID = "folio_app_updates"
+    private const val UPDATE_NOTIFICATION_ID = 4401
 
     private val _installEvents = MutableSharedFlow<UpdateInstallEvent>(extraBufferCapacity = 8)
     val installEvents: SharedFlow<UpdateInstallEvent> = _installEvents.asSharedFlow()
@@ -62,8 +74,10 @@ object GitHubAppUpdater {
     }
 
     fun isNewerVersion(remoteVersion: String, currentVersion: String = BuildConfig.VERSION_NAME): Boolean {
-        val rParts = remoteVersion.trimStart('v', 'V').split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
-        val cParts = currentVersion.trimStart('v', 'V').split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+        val cleanRemote = remoteVersion.trimStart('v', 'V').substringBefore('-')
+        val cleanCurrent = currentVersion.trimStart('v', 'V').substringBefore('-')
+        val rParts = cleanRemote.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+        val cParts = cleanCurrent.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
         val maxLen = maxOf(rParts.size, cParts.size)
         for (i in 0 until maxLen) {
             val r = rParts.getOrElse(i) { 0 }
@@ -128,69 +142,145 @@ object GitHubAppUpdater {
         }
     }
 
+    private fun openGitHubApi(urlString: String): Pair<Int, String> {
+        val url = URL(urlString)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            useCaches = false
+            connectTimeout = 9000
+            readTimeout = 9000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("User-Agent", "FolioFiles-Android/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            code to body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseReleaseObject(json: JSONObject): AppReleaseInfo? {
+        if (json.optBoolean("draft", false)) return null
+        val tagName = json.optString("tag_name", "").trim()
+        if (tagName.isBlank()) return null
+        val versionName = tagName.trimStart('v', 'V')
+        if (!isNewerVersion(versionName, BuildConfig.VERSION_NAME)) {
+            return null
+        }
+
+        val assets = json.optJSONArray("assets") ?: return null
+        var chosenUrl = ""
+        var chosenName = ""
+        var chosenSize = 0L
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.getJSONObject(i)
+            val name = asset.optString("name", "")
+            if (name.endsWith(".apk", ignoreCase = true)) {
+                val dl = asset.optString("browser_download_url", "")
+                val sz = asset.optLong("size", 0L)
+                if (chosenUrl.isEmpty() || name.contains("release", ignoreCase = true)) {
+                    chosenUrl = dl
+                    chosenName = name
+                    chosenSize = sz
+                }
+            }
+        }
+
+        if (chosenUrl.isEmpty()) return null
+
+        return AppReleaseInfo(
+            tagName = tagName,
+            versionName = versionName,
+            title = json.optString("name", tagName).ifBlank { tagName },
+            releaseNotes = formatReleaseNotes(json.optString("body", "")),
+            apkDownloadUrl = chosenUrl,
+            apkName = chosenName,
+            apkSizeBytes = chosenSize
+        )
+    }
+
     suspend fun checkLatestRelease(repo: String = BuildConfig.GITHUB_REPO): Result<AppReleaseInfo?> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val cleanRepo = repo.trim().removePrefix("https://github.com/").trim('/')
                 if (!cleanRepo.contains('/')) error("Invalid GitHub repository format (expected owner/repo).")
 
-                val url = URL("https://api.github.com/repos/$cleanRepo/releases/latest")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "FolioFiles-Android/${BuildConfig.VERSION_NAME}")
+                val (latestCode, latestBody) = openGitHubApi("https://api.github.com/repos/$cleanRepo/releases/latest")
+                if (latestCode in 200..299 && latestBody.isNotBlank()) {
+                    val parsed = parseReleaseObject(JSONObject(latestBody))
+                    if (parsed != null) return@runCatching parsed
+                } else if (latestCode != 404 && latestCode !in 200..299) {
+                    error("GitHub returned HTTP $latestCode")
                 }
 
-                try {
-                    val code = conn.responseCode
-                    if (code == 404) return@runCatching null
-                    if (code !in 200..299) error("GitHub returned HTTP $code")
+                // Fallback to list recent releases (handles prereleases or newly tagged CI releases)
+                val (listCode, listBody) = openGitHubApi("https://api.github.com/repos/$cleanRepo/releases?per_page=10")
+                if (listCode == 404) return@runCatching null
+                if (listCode !in 200..299) error("GitHub returned HTTP $listCode")
 
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    val tagName = json.optString("tag_name", "")
-                    val versionName = tagName.trimStart('v', 'V')
-                    if (tagName.isBlank() || !isNewerVersion(versionName, BuildConfig.VERSION_NAME)) {
-                        return@runCatching null
+                val array = JSONArray(listBody)
+                var best: AppReleaseInfo? = null
+                for (i in 0 until array.length()) {
+                    val candidate = parseReleaseObject(array.getJSONObject(i)) ?: continue
+                    if (best == null || isNewerVersion(candidate.versionName, best.versionName)) {
+                        best = candidate
                     }
-
-                    val assets = json.optJSONArray("assets") ?: return@runCatching null
-                    var chosenUrl = ""
-                    var chosenName = ""
-                    var chosenSize = 0L
-
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(i)
-                        val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            val dl = asset.optString("browser_download_url", "")
-                            val sz = asset.optLong("size", 0L)
-                            if (chosenUrl.isEmpty() || name.contains("release", ignoreCase = true)) {
-                                chosenUrl = dl
-                                chosenName = name
-                                chosenSize = sz
-                            }
-                        }
-                    }
-
-                    if (chosenUrl.isEmpty()) return@runCatching null
-
-                    AppReleaseInfo(
-                        tagName = tagName,
-                        versionName = versionName,
-                        title = json.optString("name", tagName),
-                        releaseNotes = formatReleaseNotes(json.optString("body", "")),
-                        apkDownloadUrl = chosenUrl,
-                        apkName = chosenName,
-                        apkSizeBytes = chosenSize
-                    )
-                } finally {
-                    conn.disconnect()
                 }
+                best
             }
         }
+
+    fun showUpdateNotification(context: Context, release: AppReleaseInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "App Updates",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when a new Folio Files release is ready on GitHub"
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE, true)
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(context, UPDATE_NOTIFICATION_ID, tapIntent, piFlags)
+
+        val summaryLine = release.releaseNotes.lineSequence().firstOrNull()?.trimStart('•', ' ')
+            ?: "Tap to install update in-app."
+
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Folio Files v${release.versionName} Available")
+            .setContentText(summaryLine)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("What's New in v${release.versionName}:\n${release.releaseNotes}")
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        manager.notify(UPDATE_NOTIFICATION_ID, notification)
+    }
 
     fun downloadAndApplyUpdate(context: Context, release: AppReleaseInfo): Flow<UpdateDownloadState> = flow {
         val appContext = context.applicationContext
@@ -309,4 +399,3 @@ object GitHubAppUpdater {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 }
-

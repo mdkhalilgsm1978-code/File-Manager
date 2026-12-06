@@ -37,6 +37,7 @@ interface HomeViewProps {
   categoryStats: Record<SmartCategoryId, CategoryStat>;
   sources: SourceShortcut[];
   cloudAccounts: CloudAccount[];
+  cloudFilesCount: number;
   settings: AppSettings;
   onOpenCategory: (category: SmartCategoryId) => void;
   onOpenVolume: (volume: StorageVolume) => void;
@@ -67,6 +68,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   categoryStats,
   sources,
   cloudAccounts,
+  cloudFilesCount,
   settings,
   onOpenCategory,
   onOpenVolume,
@@ -306,18 +308,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-blue-600/15 text-blue-500 flex items-center justify-center shrink-0">
-              {cloudAccounts.length > 0 ? <Cloud className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              {cloudAccounts.length > 0 || cloudFilesCount > 0 ? <Cloud className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
             </div>
             <div className="min-w-0">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                {cloudAccounts.length > 0
+                {cloudFilesCount > 0
+                  ? `Cloud Drives (${cloudFilesCount} ${cloudFilesCount === 1 ? 'file' : 'files'})`
+                  : cloudAccounts.length > 0
                   ? `Connected Cloud Drives (${cloudAccounts.length})`
-                  : 'Add Cloud Drive'}
+                  : 'Connect Cloud Drive'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {cloudAccounts.length > 0
                   ? cloudAccounts.map((a) => a.displayName).join(', ')
-                  : 'Google Drive, OneDrive, Dropbox & WebDAV'}
+                  : 'In-app Google Drive, OneDrive & Dropbox browser'}
               </p>
             </div>
           </div>

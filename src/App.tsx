@@ -17,6 +17,7 @@ import {
 import {
   AppSettings,
   CloudAccount,
+  CloudFileItem,
   FileEntry,
   InstalledAppItem,
   NavTab,
@@ -33,6 +34,7 @@ import {
   ViewMode,
 } from './types/files';
 import {
+  addCloudFilesFromPicker,
   assignTagToEntries,
   CategoryStat,
   copyEntries,
@@ -47,6 +49,7 @@ import {
   getBlob,
   getCategoryStats,
   getCloudAccounts,
+  getCloudFiles,
   getEntriesForTag,
   getInstalledApps,
   getRecentTimelineBatches,
@@ -67,6 +70,7 @@ import {
   moveToTrash,
   openSourceFolderById,
   removeCloudAccount,
+  removeCloudFileItem,
   removeTagFromEntry,
   renameEntry,
   saveCloudAccount,
@@ -77,7 +81,7 @@ import {
   uninstallInstalledApp,
 } from './services/storageDb';
 import { shareFileBlob, triggerBlobDownload } from './services/localMountService';
-import { isTextEditable, sortEntries } from './utils/formatters';
+import { classifyFileKind, getExtension, isTextEditable, sortEntries } from './utils/formatters';
 import { FolioLogoSvg } from './components/FileIcon';
 import { HomeView } from './components/views/HomeView';
 import { RecentsView } from './components/views/RecentsView';
@@ -94,6 +98,7 @@ import { ApkInspectorModal } from './components/viewers/ApkInspectorModal';
 import { FilePropertiesModal } from './components/modals/FilePropertiesModal';
 import { DestinationPickerModal } from './components/modals/DestinationPickerModal';
 import { PromptModal } from './components/modals/PromptModal';
+import { OnboardingPermissionsModal } from './components/modals/OnboardingPermissionsModal';
 
 type PromptState =
   | { kind: 'new_folder' }
@@ -149,6 +154,8 @@ export default function App() {
   const [selectedTag, setSelectedTag] = useState<TagItem | null>(null);
   const [selectedTagEntries, setSelectedTagEntries] = useState<FileEntry[]>([]);
   const [cloudAccounts, setCloudAccounts] = useState<CloudAccount[]>([]);
+  const [cloudFiles, setCloudFiles] = useState<CloudFileItem[]>([]);
+  const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [installedApps, setInstalledApps] = useState<InstalledAppItem[]>([]);
   const [apkTab, setApkTab] = useState<'not_installed' | 'installed'>('not_installed');
   const [tagPromptIds, setTagPromptIds] = useState<string[] | null>(null);
@@ -200,7 +207,7 @@ export default function App() {
   const refreshSummaries = useCallback(
     async (cfg: AppSettings) => {
       const thresholdBytes = cfg.largeFileThresholdMB * 1024 * 1024;
-      const [bd, stats, favs, srcList, recents, tagList, links, clouds, apps] = await Promise.all([
+      const [bd, stats, favs, srcList, recents, tagList, links, clouds, cFiles, apps] = await Promise.all([
         getStorageBreakdown(),
         getCategoryStats(cfg.showHidden, thresholdBytes),
         getSmartCategoryEntries('favorites', cfg.showHidden, thresholdBytes),
@@ -209,6 +216,7 @@ export default function App() {
         getTags(),
         getTagLinks(),
         getCloudAccounts(),
+        getCloudFiles(),
         getInstalledApps(),
       ]);
       setBreakdown(bd);
@@ -219,6 +227,7 @@ export default function App() {
       setTags(tagList);
       setTagLinks(links);
       setCloudAccounts(clouds);
+      setCloudFiles(cFiles);
       setInstalledApps(apps);
       if (selectedTag) {
         const tagged = await getEntriesForTag(selectedTag.id);
@@ -274,6 +283,9 @@ export default function App() {
       await ensureSeeded();
       const loaded = await getSettings();
       setSettings(loaded);
+      if (!loaded.hasCompletedOnboarding) {
+        setShowPermissionsModal(true);
+      }
       await refreshSummaries(loaded);
       await refreshBrowseEntries(loaded);
       setReady(true);
@@ -610,7 +622,7 @@ export default function App() {
 
   const pageTitle =
     activeTab === 'home'
-      ? 'Files'
+      ? 'Folio Files'
       : activeTab === 'recents'
       ? 'Recents'
       : activeTab === 'tags'
@@ -685,6 +697,7 @@ export default function App() {
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
+            {activeTab === 'home' && <FolioLogoSvg className="w-7 h-7 md:hidden shrink-0" />}
             <span className="font-display font-bold text-xl tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate">
               {pageTitle}
             </span>
@@ -719,6 +732,7 @@ export default function App() {
               categoryStats={categoryStats}
               sources={sources}
               cloudAccounts={cloudAccounts}
+              cloudFilesCount={cloudFiles.length}
               settings={settings}
               onOpenCategory={(cat) => {
                 setRawEntries([]);
@@ -884,6 +898,7 @@ export default function App() {
               breakdown={breakdown}
               favorites={favoriteFiles}
               cloudAccounts={cloudAccounts}
+              cloudFiles={cloudFiles}
               settings={settings}
               onUpdateSettings={updateSettings}
               onAddCloudAccount={async (acct) => {
@@ -896,12 +911,49 @@ export default function App() {
                 setCloudAccounts(updated);
                 notify('Disconnected cloud account.');
               }}
-              onImportCloudFiles={(fileList) => {
-                const files = Array.from(fileList);
-                runProgressTask(`Importing ${files.length} cloud file(s)...`, async (onProgress) => {
-                  await importFiles(files, currentFolderId, volume, onProgress);
-                });
-                notify(`Imported ${files.length} file(s) from Cloud Picker.`);
+              onAddCloudFiles={async (provider, files) => {
+                const updated = await addCloudFilesFromPicker(files, provider);
+                setCloudFiles(updated);
+                notify(`Added ${files.length} file(s) in ${provider}.`);
+              }}
+              onRemoveCloudFile={async (id) => {
+                const updated = await removeCloudFileItem(id);
+                setCloudFiles(updated);
+                notify('Removed cloud file link.');
+              }}
+              onOpenCloudFile={(item) => {
+                const virtualEntry: FileEntry = {
+                  id: `zip_preview_${item.id}`,
+                  name: item.name,
+                  parentId: null,
+                  volume: 'internal',
+                  path: `/Cloud/${item.provider}/${item.name}`,
+                  isFolder: item.isFolder,
+                  mimeType: item.mimeType,
+                  extension: getExtension(item.name),
+                  kind: classifyFileKind(item.name, item.mimeType, item.isFolder),
+                  size: item.size,
+                  createdAt: item.addedAt,
+                  modifiedAt: item.addedAt,
+                  isHidden: false,
+                  isFavorite: false,
+                  inTrash: false,
+                  inSecureFolder: false,
+                  blobKey: item.blobKey,
+                };
+                handleOpenEntry(virtualEntry, [virtualEntry]);
+              }}
+              onSaveCloudFileOffline={async (item) => {
+                if (!item.blobKey) return;
+                const blob = await getBlob(item.blobKey);
+                if (!blob) {
+                  notify('Cloud file content unavailable.');
+                  return;
+                }
+                const f = new File([blob], item.name, { type: item.mimeType });
+                await importFiles([f], 'dir_downloads', 'internal');
+                await refreshAll();
+                notify(`Saved "${item.name}" to Downloads.`);
               }}
               onOpenFile={(entry) => handleOpenEntry(entry)}
               onRefreshAll={refreshAll}
@@ -912,6 +964,7 @@ export default function App() {
               settings={settings}
               breakdown={breakdown}
               onUpdateSettings={updateSettings}
+              onOpenPermissionsSetup={() => setShowPermissionsModal(true)}
               onRefreshAll={refreshAll}
               onNotify={notify}
             />
@@ -1282,6 +1335,19 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Animated First-Launch & Settings Permissions Modal */}
+      {showPermissionsModal && (
+        <OnboardingPermissionsModal
+          onNotify={notify}
+          onComplete={async () => {
+            setShowPermissionsModal(false);
+            if (!settings.hasCompletedOnboarding) {
+              await updateSettings({ hasCompletedOnboarding: true });
+            }
+          }}
+        />
+      )}
 
       {/* Toast Notification */}
       {toast && (

@@ -61,6 +61,7 @@ fun HomeScreen(
     breakdown: StorageBreakdownSummary?,
     sources: List<SourceShortcut>,
     cloudAccounts: List<CloudAccountEntity>,
+    cloudFilesCount: Int,
     favorites: List<FavoriteEntity>,
     trashCount: Int,
     vaultCount: Int,
@@ -514,7 +515,7 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onOpenCloudPicker)
+                                .clickable(onClick = onOpenCloudHub)
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -535,12 +536,13 @@ fun HomeScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Cloud Drive Picker",
+                                    if (cloudFilesCount > 0) "Google Drive & Cloud (${cloudFilesCount})" else "Google Drive & Cloud Browser",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    "Google Drive, OneDrive, Dropbox & system providers",
+                                    if (cloudFilesCount > 0) "$cloudFilesCount connected items · Browse inside Folio Files"
+                                    else "Grant access inside Folio Files to browse cloud folders & files",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -563,7 +565,7 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onOpenCloudHub)
+                                .clickable(onClick = onOpenCloudPicker)
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -584,12 +586,12 @@ fun HomeScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (cloudAccounts.isEmpty()) "Add Cloud Drive" else "Connected Cloud Accounts (${cloudAccounts.size})",
+                                    if (cloudAccounts.isEmpty()) "Quick Pick Cloud Files" else "Pick Cloud Files (${cloudAccounts.size} linked)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    if (cloudAccounts.isEmpty()) "Link Google Drive, OneDrive, Dropbox, or WebDAV"
+                                    if (cloudAccounts.isEmpty()) "Select files from Google Drive, OneDrive, Dropbox"
                                     else cloudAccounts.joinToString(", ") { it.displayName },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

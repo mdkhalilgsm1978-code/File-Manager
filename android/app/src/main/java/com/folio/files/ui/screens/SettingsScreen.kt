@@ -24,11 +24,14 @@ fun SettingsScreen(
     state: FileManagerUiState,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
     onClearCache: () -> Unit,
-    onCheckUpdates: () -> Unit
+    onCheckUpdates: () -> Unit,
+    onOpenPermissionsSetup: () -> Unit
 ) {
     val prefs = state.preferences
     var showAboutDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showRepoDialog by remember { mutableStateOf(false) }
+    var draftRepo by remember(prefs.githubRepo) { mutableStateOf(prefs.githubRepo) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -165,7 +168,7 @@ fun SettingsScreen(
             }
         }
 
-        // Storage Cache & App Updates + Info Group Card (matching reference screenshot #2)
+        // Storage Cache & App Updates + Info Group Card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -174,6 +177,28 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    // Permissions & Setup row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenPermissionsSetup)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("App Permissions", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Storage, notifications & in-app update install",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     // Cache row
                     Row(
                         modifier = Modifier
@@ -208,9 +233,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Version", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Folio Files · v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                "v${BuildConfig.VERSION_NAME}",
+                                "Source: ${prefs.githubRepo}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -228,6 +253,24 @@ fun SettingsScreen(
                                 Text("Check Updates")
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                draftRepo = prefs.githubRepo
+                                showRepoDialog = true
+                            }
+                            .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Text(
+                            "Change GitHub Repository",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -262,6 +305,42 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showRepoDialog) {
+        AlertDialog(
+            onDismissRequest = { showRepoDialog = false },
+            title = { Text("GitHub Update Source") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter owner/repository (for example: mdkhalilgsm1978-code/File_Manager).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = draftRepo,
+                        onValueChange = { draftRepo = it },
+                        label = { Text("Repository") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = draftRepo.contains('/'),
+                    onClick = {
+                        onUpdatePreferences { it.copy(githubRepo = draftRepo.trim()) }
+                        showRepoDialog = false
+                        onCheckUpdates()
+                    }
+                ) { Text("Save & Check") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRepoDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showAboutDialog) {

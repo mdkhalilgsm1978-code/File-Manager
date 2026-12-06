@@ -89,7 +89,11 @@ data class FileManagerUiState(
     val availableUpdate: AppReleaseInfo? = null,
     val checkingUpdates: Boolean = false,
     val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
-    val pendingInstallAfterPermission: Boolean = false
+    val pendingInstallAfterPermission: Boolean = false,
+    val showPermissionsOnboarding: Boolean = false,
+    val cloudFolderStack: List<Pair<String, String>> = emptyList(),
+    val cloudFolderChildren: List<CloudFileEntity> = emptyList(),
+    val loadingCloudFolder: Boolean = false
 )
 
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
@@ -102,7 +106,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(
         FileManagerUiState(
             preferences = prefsStore.load(),
-            volumes = repo.getAvailableVolumes()
+            volumes = repo.getAvailableVolumes(),
+            showPermissionsOnboarding = !prefsStore.load().hasCompletedOnboarding
         )
     )
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
@@ -125,8 +130,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val cloudAccounts: StateFlow<List<CloudAccountEntity>> = dao.observeCloudAccounts()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    val cloudFiles: StateFlow<List<CloudFileEntity>> = dao.observeCloudFiles()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
     private var browseJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var lastUpdateCheckMs: Long = 0L
 
     init {
         ensureDefaultTagsSeeded()
@@ -378,6 +387,134 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     showMessage(err.message ?: "Unable to import selected cloud file.")
                 }
         }
+    }
+
+    fun persistCloudDocuments(uris: List<Uri>, provider: String) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            repo.persistCloudDocumentUris(uris, provider)
+                .onSuccess { saved ->
+                    if (saved.isNotEmpty()) {
+                        showMessage("Connected ${saved.size} file(s) from $provider.")
+                    }
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Unable to access selected cloud files.")
+                }
+        }
+    }
+
+    fun persistCloudFolder(treeUri: Uri, provider: String) {
+        viewModelScope.launch {
+            repo.persistCloudTreeUri(treeUri, provider)
+                .onSuccess { folder ->
+                    showMessage("Linked \"${folder.name}\" from $provider.")
+                    openCloudFile(folder)
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Unable to link cloud folder.")
+                }
+        }
+    }
+
+    fun openCloudFile(item: CloudFileEntity) {
+        if (item.isDirectory) {
+            viewModelScope.launch {
+                _uiState.update { it.copy(loadingCloudFolder = true) }
+                repo.listCloudDirectoryChildren(item.uriString)
+                    .onSuccess { children ->
+                        _uiState.update { st ->
+                            val existingIdx = st.cloudFolderStack.indexOfFirst { it.first == item.uriString }
+                            val nextStack = if (existingIdx >= 0) {
+                                st.cloudFolderStack.take(existingIdx + 1)
+                            } else {
+                                st.cloudFolderStack + (item.uriString to item.name)
+                            }
+                            st.copy(
+                                cloudFolderStack = nextStack,
+                                cloudFolderChildren = children,
+                                loadingCloudFolder = false
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(loadingCloudFolder = false) }
+                        showMessage(err.message ?: "Unable to browse cloud folder.")
+                    }
+            }
+        } else {
+            viewModelScope.launch {
+                repo.cacheCloudUriForPreview(item.uriString, item.name, item.mimeType)
+                    .onSuccess { previewItem ->
+                        openItem(previewItem, listOf(previewItem))
+                    }
+                    .onFailure { err ->
+                        showMessage(err.message ?: "Unable to open cloud file.")
+                    }
+            }
+        }
+    }
+
+    fun navigateUpCloudFolder(): Boolean {
+        val stack = _uiState.value.cloudFolderStack
+        if (stack.isEmpty()) return false
+        if (stack.size == 1) {
+            _uiState.update { it.copy(cloudFolderStack = emptyList(), cloudFolderChildren = emptyList()) }
+            return true
+        }
+        val parent = stack[stack.size - 2]
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingCloudFolder = true) }
+            repo.listCloudDirectoryChildren(parent.first)
+                .onSuccess { children ->
+                    _uiState.update {
+                        it.copy(
+                            cloudFolderStack = stack.dropLast(1),
+                            cloudFolderChildren = children,
+                            loadingCloudFolder = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        it.copy(
+                            cloudFolderStack = emptyList(),
+                            cloudFolderChildren = emptyList(),
+                            loadingCloudFolder = false
+                        )
+                    }
+                }
+        }
+        return true
+    }
+
+    fun saveCloudFileOffline(item: CloudFileEntity) {
+        viewModelScope.launch {
+            repo.importDocumentUri(Uri.parse(item.uriString))
+                .onSuccess { saved ->
+                    refreshAll()
+                    showMessage("Saved \"${saved.name}\" to Downloads/Cloud Imports.")
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Unable to save offline copy.")
+                }
+        }
+    }
+
+    fun removeCloudFile(uriString: String) {
+        viewModelScope.launch {
+            dao.deleteCloudFile(uriString)
+            showMessage("Removed from Cloud Drives list.")
+        }
+    }
+
+    fun openPermissionsOnboarding() {
+        _uiState.update { it.copy(showPermissionsOnboarding = true) }
+    }
+
+    fun completePermissionsOnboarding() {
+        updatePreferences { it.copy(hasCompletedOnboarding = true) }
+        _uiState.update { it.copy(showPermissionsOnboarding = false) }
     }
 
     fun selectVolume(index: Int) {
@@ -975,11 +1112,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun checkForAppUpdatesIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheckMs >= 90_000L) {
+            checkForAppUpdates(silent = true)
+        }
+    }
+
     fun checkForAppUpdates(silent: Boolean = false) {
         if (_uiState.value.checkingUpdates) return
+        lastUpdateCheckMs = System.currentTimeMillis()
         viewModelScope.launch {
             _uiState.update { it.copy(checkingUpdates = true) }
-            val result = GitHubAppUpdater.checkLatestRelease(BuildConfig.GITHUB_REPO)
+            val configuredRepo = _uiState.value.preferences.githubRepo.trim().ifBlank { BuildConfig.GITHUB_REPO }
+            var result = GitHubAppUpdater.checkLatestRelease(configuredRepo)
+            if ((result.isFailure || result.getOrNull() == null) && configuredRepo != BuildConfig.GITHUB_REPO) {
+                val fallback = GitHubAppUpdater.checkLatestRelease(BuildConfig.GITHUB_REPO)
+                if (fallback.getOrNull() != null) result = fallback
+            }
             _uiState.update { it.copy(checkingUpdates = false) }
 
             result.onSuccess { release ->
@@ -989,6 +1139,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             availableUpdate = release,
                             updateDownloadState = UpdateDownloadState.Idle
                         )
+                    }
+                    val lastTag = _uiState.value.preferences.lastNotifiedReleaseTag
+                    if (lastTag != release.tagName) {
+                        GitHubAppUpdater.showUpdateNotification(getApplication(), release)
+                        updatePreferences { it.copy(lastNotifiedReleaseTag = release.tagName) }
                     }
                 } else if (!silent) {
                     showMessage("You're on the latest version (v${BuildConfig.VERSION_NAME}).")
